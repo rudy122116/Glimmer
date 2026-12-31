@@ -3,8 +3,14 @@ use crate::bridge::*;
 use crate::lookup::network::{self, Query, Reply};
 use crate::skin::{self, View};
 use crate::{
+    config::{self, Target},
+    wm,
+};
+use crate::{
     desktop,
-    skin::shell::{self, CITY, CLIPS, CTRL, CUSTOM, DASH, MEDIA, PERF, POWER},
+    skin::shell::{
+        self, studio, CITY, CLIPS, CTRL, CUSTOM, DASH, MEDIA, PERF, POWER, SETTINGS, SPOT,
+    },
 };
 use std::{
     cell::RefCell,
@@ -16,6 +22,9 @@ use std::{
     time::{Duration, Instant},
 };
 use windows::{Win32::System::WinRT::*, UI::Notifications::Management::*};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    RegisterHotKey, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT,
+};
 use windows_sys::Win32::UI::{
     Input::KeyboardAndMouse::{IsWindowEnabled, ReleaseCapture, SetCapture},
     Shell::{ABN_FULLSCREENAPP, ABN_POSCHANGED},
@@ -30,10 +39,10 @@ use windows_sys::Win32::{
 };
 
 const WHITE: u32 = 0xfff2f5;
-fn w(s: &str) -> Vec<u16> {
+pub(crate) fn w(s: &str) -> Vec<u16> {
     s.encode_utf16().chain([0]).collect()
 }
-fn data(name: &str) -> PathBuf {
+pub(crate) fn data(name: &str) -> PathBuf {
     PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default())
         .join("Glimmer")
         .join(name)
@@ -57,6 +66,17 @@ fn key(s: &Song) -> String {
     format!("{hash:016x}.lrc")
 }
 struct App {
+    manager: wm::Manager,
+    shelf: HWND,
+    shelf_hover: i32,
+    shelf_hits: Vec<skin::Hit>,
+    shelf_scale: f32,
+    fullscreen: bool,
+    colors: Receiver<Option<u32>>,
+    color_tx: Sender<bool>,
+    audio: Sender<Option<i32>>,
+    volume: Receiver<desktop::Volume>,
+    frost: [bool; 3],
     dock: desktop::Dock,
     bar_hits: Vec<skin::Hit>,
     bar_hover: i32,
@@ -140,7 +160,10 @@ impl App {
         self.prefs[15] == 0
     }
     fn wide(&self) -> bool {
-        matches!(self.page, DASH..=CITY | POWER | CLIPS | CUSTOM)
+        matches!(
+            self.page,
+            DASH..=CITY | POWER | CLIPS | CUSTOM | SETTINGS | SPOT
+        )
     }
     fn scale(&self) -> f32 {
         if self.page == POWER {
@@ -157,6 +180,115 @@ impl App {
             .min((unsafe { GetSystemMetrics(SM_CXSCREEN) } - 16) as f32 / w as f32)
             .min(available as f32 / h as f32)
             .max(0.35)
+    }
+    unsafe fn position_shelf(&mut self) {
+        let c = self.system.config;
+        let show = c.dock && !self.shelf.is_null();
+        if !show {
+            self.manager.taskbar(self.h, false);
+        }
+        if !show || self.fullscreen {
+            if !self.shelf.is_null() {
+                ShowWindow(self.shelf, SW_HIDE);
+            }
+            return;
+        }
+        let (sw, sh) = (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
+        let ww = studio::dock_width(&self.system);
+        let k = (self.dpi as f32 / 96.).min((sw - 18) as f32 / ww as f32);
+        self.shelf_scale = k;
+        let width = (ww as f32 * k).round() as i32;
+        let height = ((c.size as f32 + 20.) * k).round() as i32;
+        let mut rc: RECT = zeroed();
+        SystemParametersInfoW(SPI_GETWORKAREA, 0, (&mut rc as *mut RECT).cast(), 0);
+        let bottom = if c.hide || rc.bottom <= 0 {
+            sh
+        } else {
+            rc.bottom
+        };
+        SetWindowRgn(
+            self.shelf,
+            CreateRoundRectRgn(0, 0, width + 1, height + 1, height, height),
+            0,
+        );
+        SetWindowPos(
+            self.shelf,
+            HWND_TOPMOST,
+            (sw - width) / 2,
+            bottom - height - self.px(9),
+            width,
+            height,
+            SWP_NOACTIVATE | SWP_SHOWWINDOW,
+        );
+        self.manager
+            .taskbar(self.h, c.hide && IsWindowVisible(self.shelf) != 0);
+        InvalidateRect(self.shelf, nil(), 0);
+    }
+    unsafe fn sync_shell(&mut self, force: bool) {
+        let changed = self
+            .manager
+            .sync(&mut self.system, self.dpi, self.dock.rc.bottom);
+        if changed || force {
+            self.position_shelf();
+        } else if self.system.config.dock
+            && self.system.config.hide
+            && !self.shelf.is_null()
+            && IsWindowVisible(self.shelf) != 0
+        {
+            self.manager.taskbar(self.h, true);
+        }
+        if changed && self.page == SPOT {
+            self.manager.results(&mut self.system);
+            InvalidateRect(self.h, nil(), 0);
+        }
+    }
+    unsafe fn apply_desktop(&mut self) {
+        let c = self.system.config;
+        self.manager.bindings(self.h, &mut self.system);
+        let _ = self.color_tx.send(c.wallpaper);
+        self.sync_shell(true);
+        self.apply_glass();
+    }
+    unsafe fn apply_glass(&mut self) {
+        let on = self.system.config.glass;
+        let dark = self.prefs[4] != 1;
+        self.frost[0] = wm::glass(self.dock.hwnd, on, dark);
+        self.frost[1] = wm::glass(self.h, on && self.wide() && self.page != POWER, dark);
+        self.frost[2] = wm::glass(self.shelf, on && self.system.config.dock, dark);
+    }
+    unsafe fn draw_shelf(&mut self, dc: HDC) {
+        let v = View {
+            prefs: self.prefs,
+            hover: self.shelf_hover,
+            ..Default::default()
+        };
+        let (mut img, hits) = studio::shelf(&v, &self.system, self.shelf_scale);
+        if self.frost[2] {
+            studio::tint(&mut img, self.system.light);
+        }
+        self.shelf_hits = hits;
+        Self::blit(dc, img, 0, 0);
+        let k = self.shelf_scale;
+        let stride = self.system.config.size as i32 + 6;
+        for (i, &icon) in self.system.icons.iter().take(7).enumerate() {
+            if icon == 0 {
+                continue;
+            }
+            let n = (self.system.config.size as f32 * 0.68 * k).round() as i32;
+            let x = (17 + (5 + i as i32) * stride + stride / 2) as f32 * k;
+            let y = (self.system.config.size as f32 + 20.) * k / 2.;
+            DrawIconEx(
+                dc,
+                x.round() as i32 - n / 2,
+                y.round() as i32 - n / 2,
+                icon as _,
+                n,
+                n,
+                0,
+                nil(),
+                DI_NORMAL,
+            );
+        }
     }
     unsafe fn arrange(&mut self) {
         if self.bar() {
@@ -224,6 +356,12 @@ impl App {
     }
     unsafe fn layout(&mut self) {
         self.system.light = self.prefs[4] == 1;
+        if self.system.config.glass {
+            self.apply_glass();
+        }
+        if self.system.config.dock && !self.shelf.is_null() {
+            InvalidateRect(self.shelf, nil(), 0);
+        }
         InvalidateRect(self.dock.hwnd, nil(), 0);
         if self.page == POWER {
             self.hits.clear();
@@ -272,7 +410,11 @@ impl App {
             (&mut animate as *mut i32).cast(),
             0,
         );
-        self.reveal = if animate != 0 && self.page != 0 && old.bottom - old.top < self.px(100) {
+        self.reveal = if self.system.config.motion
+            && animate != 0
+            && self.page != 0
+            && old.bottom - old.top < self.px(100)
+        {
             SetTimer(self.h, 2, 15, None);
             Some((Instant::now(), old.right - old.left))
         } else {
@@ -292,7 +434,9 @@ impl App {
                 HWND_NOTOPMOST
             },
             left,
-            if self.bar() {
+            if matches!(self.page, SETTINGS | SPOT) {
+                ((GetSystemMetrics(SM_CYSCREEN) - y) / 2).max(self.dock.rc.bottom + self.px(4))
+            } else if self.bar() {
                 self.dock.rc.bottom + self.px(7)
             } else if notch {
                 0
@@ -410,6 +554,24 @@ impl App {
                 InvalidateRect(self.h, nil(), 0);
             }
         }
+        let mut update = false;
+        while let Ok(rgb) = self.colors.try_recv() {
+            if self.system.config.wallpaper && self.system.color != rgb {
+                self.system.color = rgb;
+                changed = true;
+                update = true;
+            }
+        }
+        while let Ok((vol, muted)) = self.volume.try_recv() {
+            if self.drag != 144 && (self.system.vol != vol || self.system.muted != muted) {
+                self.system.vol = vol;
+                self.system.muted = muted;
+                changed = true;
+            }
+        }
+        if update || self.frame % (if self.system.config.low { 12 } else { 6 }) == 0 {
+            self.sync_shell(update);
+        }
         while let Ok(name) = self.networks.try_recv() {
             if name != self.system.network {
                 self.system.network = name;
@@ -420,6 +582,7 @@ impl App {
             if self.page == CTRL {
                 self.system.os_light = actions::light();
             }
+            let previous = (self.system.uptime, self.system.battery, self.metrics.ram);
             desktop::status(&mut self.system, &mut self.metrics);
             if self.frame % 210 == 0 && matches!(self.page, DASH | PERF) {
                 desktop::storage(&mut self.system);
@@ -427,9 +590,14 @@ impl App {
             if self.frame % 14 == 0
                 && (self.page == CTRL || self.bar() && self.system.layout.show[3])
             {
-                desktop::sound(&mut self.system, None);
+                let _ = self.audio.send(None);
             }
-            if self.bar() && self.page != POWER {
+            if self.bar()
+                && self.page != POWER
+                && (previous != (self.system.uptime, self.system.battery, self.metrics.ram)
+                    || today().wSecond <= 1
+                    || self.due.is_some())
+            {
                 InvalidateRect(self.dock.hwnd, nil(), 0);
             }
             changed |= matches!(self.page, DASH | PERF | CTRL);
@@ -616,7 +784,15 @@ impl App {
         }
         let old_page = self.page;
         match id {
-            DASH..=CITY | POWER | CUSTOM | CLIPS => {
+            DASH..=CITY | POWER | CUSTOM | CLIPS | SETTINGS | SPOT => {
+                if id == SPOT {
+                    if !self.system.config.spot {
+                        return;
+                    }
+                    self.system.query.clear();
+                    self.manager.results(&mut self.system);
+                }
+
                 self.system.pending = None;
                 self.system.problem.clear();
                 if id == CTRL {
@@ -629,7 +805,7 @@ impl App {
                 self.status.clear();
                 if id == CTRL {
                     let _ = self.display.send(None);
-                    desktop::sound(&mut self.system, None);
+                    let _ = self.audio.send(None);
                 }
                 if id == CITY {
                     SetWindowTextW(self.city_edit, w(&self.system.city).as_ptr());
@@ -637,6 +813,66 @@ impl App {
                 if matches!(id, DASH | PERF) {
                     desktop::storage(&mut self.system);
                 }
+            }
+            310..=318 => {
+                self.system.section = (id - 310) as usize;
+                self.page = SETTINGS;
+            }
+            320..=349 => {
+                if id == 349 {
+                    self.manager.force = true;
+                    self.sync_shell(true);
+                    return;
+                }
+                let was = self.system.config;
+                self.system.config.change(id);
+                if self.system.config != was {
+                    if fs::write(data("desktop.bin"), self.system.config.bytes()).is_err() {
+                        self.system.notice = "Settings could not be saved.".into();
+                    }
+                    if (320..=322).contains(&id) {
+                        self.prefs[15] = 0;
+                        self.save();
+                        self.arrange();
+                    }
+                    if self.system.config.low != was.low {
+                        KillTimer(self.h, 3);
+                        KillTimer(self.h, 4);
+                        self.timed = false;
+                        self.meter.toggle(false);
+                    }
+                    self.apply_desktop();
+                }
+            }
+            400..=406 if self.page == SPOT => {
+                if let Some(entry) = self
+                    .system
+                    .results
+                    .get((id - 400) as usize)
+                    .and_then(|i| self.system.entries.get(*i))
+                {
+                    let target = entry.1.clone();
+                    match target {
+                        Target::Action(a) => self.action(a, 0),
+                        other => {
+                            self.action(7, 0);
+                            wm::open(other);
+                        }
+                    }
+                }
+                return;
+            }
+            420..=426 => {
+                if let Some(&h) = self.manager.windows.get((id - 420) as usize) {
+                    self.action(7, 0);
+                    wm::open(Target::Window(h));
+                }
+                return;
+            }
+            450 => {
+                self.action(7, 0);
+                wm::explorer();
+                return;
             }
             136 => {
                 let _ = self.tx.send(Command::Seek(
@@ -703,7 +939,7 @@ impl App {
                     _ => {}
                 }
             }
-            200..=242 if self.page == CUSTOM => {
+            200..=242 if matches!(self.page, CUSTOM | SETTINGS) => {
                 self.system.layout.change(id);
                 let _ = fs::write(data("layout.bin"), self.system.layout.encode());
             }
@@ -716,7 +952,11 @@ impl App {
                     self.system.brightness = Some(n as u32);
                     let _ = self.display.send(Some(n as u32));
                 } else {
-                    desktop::sound(&mut self.system, Some(if id == 146 { -1 } else { n }));
+                    if id != 146 {
+                        self.system.vol = Some(n as u32);
+                        self.system.muted = false;
+                    }
+                    let _ = self.audio.send(Some(if id == 146 { -1 } else { n }));
                 }
                 InvalidateRect(self.h, nil(), 0);
                 InvalidateRect(self.dock.hwnd, nil(), 0);
@@ -900,7 +1140,7 @@ impl App {
         if monitoring(old_page) != monitoring(self.page) {
             let _ = self.monitor.send(monitoring(self.page));
         }
-        if old_page == self.page && matches!(id,160..=166|170..=189|200..=242) {
+        if old_page == self.page && matches!(id,160..=166|170..=189|200..=242|310..=349) {
             self.hits.clear();
             self.hover = 0;
             InvalidateRect(self.h, nil(), 0);
@@ -926,7 +1166,8 @@ impl App {
             .map_or(0, |v| v.0)
     }
     fn moving(&self) -> bool {
-        self.song.playing
+        self.system.config.clocks
+            && self.song.playing
             && !self.song.title.is_empty()
             && (matches!(self.page, 1 | MEDIA)
                 || (!self.bar() && self.page == 0 && self.due.is_none() && self.banner.is_none()))
@@ -954,7 +1195,10 @@ impl App {
                 lines: &self.lines,
                 ..Default::default()
             };
-            let image = shell::lyric_strip(&v, &self.system, scale);
+            let mut image = shell::lyric_strip(&v, &self.system, scale);
+            if self.frost[1] {
+                studio::tint(&mut image, self.system.light);
+            }
             let dc = GetDC(self.h);
             if !dc.is_null() {
                 Self::blit(
@@ -1002,7 +1246,10 @@ impl App {
                 level: self.meter.envelope,
                 ..Default::default()
             };
-            let img = shell::radial(&v, &self.system, k);
+            let mut img = shell::radial(&v, &self.system, k);
+            if self.frost[1] {
+                studio::tint(&mut img, self.system.light);
+            }
             let dc = GetDC(self.h);
             if !dc.is_null() {
                 Self::blit(dc, img, (17. * k).round() as i32, (120. * k).round() as i32);
@@ -1030,7 +1277,12 @@ impl App {
             let moving = self.moving();
             if self.meter.toggle(moving) {
                 if moving {
-                    SetTimer(self.h, 3, 16, None);
+                    SetTimer(
+                        self.h,
+                        3,
+                        if self.system.config.low { 40 } else { 16 },
+                        None,
+                    );
                 } else {
                     KillTimer(self.h, 3);
                 }
@@ -1042,7 +1294,12 @@ impl App {
         if timed != self.timed {
             self.timed = timed;
             if timed {
-                SetTimer(self.h, 4, 20, None);
+                SetTimer(
+                    self.h,
+                    4,
+                    if self.system.config.low { 40 } else { 20 },
+                    None,
+                );
             } else {
                 KillTimer(self.h, 4);
             }
@@ -1084,14 +1341,20 @@ impl App {
         if bar {
             let k = self.dpi as f32 / 96.;
             let width = ((self.dock.rc.right - self.dock.rc.left) as f32 / k).ceil() as i32;
-            let (img, hits) = shell::bar(&v, &self.system, width, k);
+            let (mut img, hits) = shell::bar(&v, &self.system, width, k);
+            if self.frost[0] {
+                studio::tint(&mut img, self.system.light);
+            }
             self.bar_hits = hits;
             Self::blit(d, img, 0, 0);
             return;
         }
         self.lyric_index = v.lines.partition_point(|x| x.0 <= v.pos + v.sync as i64) as i32 - 1;
         if self.wide() {
-            let (img, hits) = shell::panel(&v, &self.system, self.scale());
+            let (mut img, hits) = shell::panel(&v, &self.system, self.scale());
+            if self.frost[1] {
+                studio::tint(&mut img, self.system.light);
+            }
             self.hits = hits;
             Self::blit(d, img, 0, 0);
             return;
@@ -1180,6 +1443,62 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: usize, lp: isize) -> isize {
         let x = (lp as i16 as i32) * 96 / a.dpi;
         let y = ((lp >> 16) as i16 as i32) * 96 / a.dpi;
         let bar = h == a.dock.hwnd;
+        let shelf = h == a.shelf;
+        if shelf && m == WM_PAINT {
+            let mut ps = zeroed();
+            let dc = BeginPaint(h, &mut ps);
+            a.draw_shelf(dc);
+            EndPaint(h, &ps);
+            return Some(0);
+        }
+        if m == WM_HOTKEY {
+            if matches!(wp, 4 | 5) && a.system.config.tile {
+                a.manager.focus_action(wp);
+                a.sync_shell(false);
+                return Some(0);
+            }
+            let id = match wp {
+                1 => SETTINGS,
+                2 => 349,
+                3 => SPOT,
+                _ => return None,
+            };
+            if a.page == id {
+                a.action(7, 0);
+            } else {
+                a.action(id, 0);
+            }
+            return Some(0);
+        }
+        if a.page == SPOT && !bar && !shelf {
+            if m == WM_CHAR {
+                if wp == 8 {
+                    a.system.query.pop();
+                } else if let Some(ch) = char::from_u32(wp as u32).filter(|ch| !ch.is_control()) {
+                    if a.system.query.len() < 128 {
+                        a.system.query.push(ch);
+                    }
+                } else {
+                    return Some(0);
+                }
+                a.system.results = config::matches(&a.system.entries, &a.system.query);
+                a.system.selected = 0;
+                InvalidateRect(h, nil(), 0);
+                return Some(0);
+            }
+            if m == WM_KEYDOWN {
+                let count = a.system.results.len().max(1);
+                match wp {
+                    38 => a.system.selected = (a.system.selected + count - 1) % count,
+                    40 => a.system.selected = (a.system.selected + 1) % count,
+                    13 => a.action(400 + a.system.selected as i32, 0),
+                    _ => return None,
+                }
+                InvalidateRect(h, nil(), 0);
+                return Some(0);
+            }
+        }
+
         if bar && m == a.dock.restart && m != 0 {
             a.dock.registered = false;
             if a.bar() {
@@ -1197,6 +1516,8 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: usize, lp: isize) -> isize {
                         }
                     }
                     ABN_FULLSCREENAPP if a.page != POWER => {
+                        a.fullscreen = lp != 0;
+                        a.position_shelf();
                         if lp != 0 {
                             a.action(7, 0);
                             ShowWindow(h, SW_HIDE);
@@ -1211,10 +1532,16 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: usize, lp: isize) -> isize {
         }
         if bar && m == WM_DISPLAYCHANGE && a.bar() {
             a.arrange();
+            a.position_shelf();
             a.layout();
             return Some(0);
         }
-        let (x, y) = if bar || a.page == 0 {
+        let (x, y) = if shelf {
+            (
+                (lp as i16 as f32 / a.shelf_scale) as i32,
+                ((lp >> 16) as i16 as f32 / a.shelf_scale) as i32,
+            )
+        } else if bar || a.page == 0 {
             (x, y)
         } else if a.wide() {
             let k = a.scale();
@@ -1226,8 +1553,8 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: usize, lp: isize) -> isize {
             let (k, dx, dy) = skin::transform(&a.prefs);
             (((x - dx) as f32 / k) as i32, ((y - dy) as f32 / k) as i32)
         };
-        let target = if bar {
-            a.bar_hits
+        let target = if bar || shelf {
+            (if bar { &a.bar_hits } else { &a.shelf_hits })
                 .iter()
                 .rev()
                 .find(|&&(_, l, t, w, h)| x >= l && x < l + w && y >= t && y < t + h)
@@ -1272,7 +1599,9 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: usize, lp: isize) -> isize {
             WM_TIMER if wp == 2 => a.clip(),
             WM_TIMER => a.tick(),
             0x02A3 => {
-                if bar {
+                if shelf {
+                    a.shelf_hover = 0;
+                } else if bar {
                     a.bar_hover = 0
                 } else {
                     a.hover = 0;
@@ -1295,7 +1624,13 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: usize, lp: isize) -> isize {
                     return Some(0);
                 }
                 let id = target;
-                let hovered = if bar { &mut a.bar_hover } else { &mut a.hover };
+                let hovered = if shelf {
+                    &mut a.shelf_hover
+                } else if bar {
+                    &mut a.bar_hover
+                } else {
+                    &mut a.hover
+                };
                 if *hovered != id {
                     *hovered = id;
                     InvalidateRect(h, nil(), 0);
@@ -1308,12 +1643,10 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: usize, lp: isize) -> isize {
                 a.action(if (wp >> 16) as i16 > 0 { 172 } else { 173 }, 0)
             }
             WM_RBUTTONUP => a.action(
-                if matches!(a.page, 6 | 17 | 18 | CUSTOM | POWER) {
+                if matches!(a.page, SETTINGS | POWER) {
                     7
-                } else if bar {
-                    CUSTOM
                 } else {
-                    6
+                    SETTINGS
                 },
                 x,
             ),
@@ -1329,7 +1662,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: usize, lp: isize) -> isize {
                     a.drag = 0;
                     ReleaseCapture();
                     a.action(id, x);
-                } else if bar && target == a.page && target != 0 {
+                } else if (bar || shelf) && target == a.page && target != 0 {
                     a.action(7, x);
                 } else {
                     a.action(target, x);
@@ -1399,6 +1732,20 @@ pub unsafe fn run() {
         DestroyWindow(h);
         return;
     }
+    let shelf = CreateWindowExW(
+        WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+        class.as_ptr(),
+        w("Glimmer dock").as_ptr(),
+        WS_POPUP,
+        0,
+        0,
+        1,
+        1,
+        nil(),
+        nil(),
+        instance,
+        nil(),
+    );
     let prefs = skin::decode(&fs::read(data("settings")).unwrap_or_default());
     let (search, results) = network::start();
     let (monitor, samples) = crate::sensors::start();
@@ -1442,9 +1789,7 @@ pub unsafe fn run() {
         w("Manrope").as_ptr(),
     );
     SendMessageW(edit, WM_SETFONT, font as usize, 1);
-    let (tx, rx) = start();
-    let _ = tx.send(Command::Prefer(prefs[7] == 0));
-    let _ = tx.send(Command::Listen(prefs[3] == 1));
+    let (tx, rx) = start(prefs[7] == 0, prefs[3] == 1);
     let city_edit = CreateWindowExW(
         0,
         w("EDIT").as_ptr(),
@@ -1462,7 +1807,10 @@ pub unsafe fn run() {
     SendMessageW(city_edit, WM_SETFONT, font as usize, 1);
     let (weather, forecasts) = desktop::weather();
     let (display, levels) = desktop::displays();
+    let (audio, volume) = desktop::audio();
+    let (color_tx, colors) = wm::colors();
     let mut system = shell::System {
+        config: config::Config::load(&fs::read(data("desktop.bin")).unwrap_or_default()),
         layout: crate::features::Layout::load(&fs::read(data("layout.bin")).unwrap_or_default()),
         network: "Checking…".into(),
         name: std::env::var("USERNAME").unwrap_or("Windows".into()),
@@ -1474,9 +1822,19 @@ pub unsafe fn run() {
         let _ = weather.send(system.city.clone());
         system.weather = "…".into();
     }
-    desktop::sound(&mut system, None);
-    desktop::storage(&mut system);
+    let _ = audio.send(None);
     let mut a = App {
+        manager: wm::Manager::default(),
+        shelf,
+        shelf_hover: 0,
+        shelf_hits: vec![],
+        shelf_scale: 1.,
+        fullscreen: false,
+        audio,
+        volume,
+        colors,
+        color_tx,
+        frost: [false; 3],
         dock: desktop::Dock::new(bar),
         system,
         city_edit,
@@ -1532,8 +1890,18 @@ pub unsafe fn run() {
     desktop::status(&mut a.system, &mut a.metrics);
     a.arrange();
     a.layout();
+    if RegisterHotKey(h, 1, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 0x47) == 0 {
+        a.system.notice = "Settings shortcut in use. Right-click the bar instead.".into();
+    }
+
     APP.with(|cell| *cell.borrow_mut() = Some(a));
     InvalidateRect(bar, nil(), 0);
+    UpdateWindow(bar);
+    APP.with(|cell| {
+        if let Some(a) = cell.borrow_mut().as_mut() {
+            a.apply_desktop();
+        }
+    });
     SetTimer(h, 1, 150, None);
     let mut msg: MSG = zeroed();
     while GetMessageW(&mut msg, nil(), 0, 0) > 0 {
@@ -1561,10 +1929,18 @@ pub unsafe fn run() {
             if a.system.clips.enabled {
                 actions::listen(h, false);
             }
+            a.manager.end(h);
             a.dock.remove();
         }
     });
+    if !shelf.is_null() {
+        DestroyWindow(shelf);
+    }
     DestroyWindow(bar);
     DestroyWindow(h);
     DeleteObject(font);
+}
+
+pub(crate) unsafe fn blit(dc: HDC, img: tiny_skia::Pixmap, x: i32, y: i32) {
+    App::blit(dc, img, x, y)
 }

@@ -63,7 +63,7 @@ pub mod network {
         let client = HttpClient::new()?;
         client.DefaultRequestHeaders()?.TryAppendWithoutValidation(
             &HSTRING::from("User-Agent"),
-            &HSTRING::from("Glimmer/0.6 (Windows desktop lyrics)"),
+            &HSTRING::from("Glimmer/0.7 (Windows desktop lyrics)"),
         )?;
         let uri = Uri::CreateUri(&HSTRING::from(url))?;
         let op = client.GetStringAsync(&uri)?;

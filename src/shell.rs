@@ -1,6 +1,9 @@
 use super::*;
 #[path = "panels.rs"]
 mod panels;
+#[path = "studio.rs"]
+pub mod studio;
+pub use studio::{SETTINGS, SPOT};
 pub const POWER: i32 = 156;
 pub const CLIPS: i32 = 157;
 pub const CUSTOM: i32 = 158;
@@ -12,6 +15,16 @@ pub const CITY: i32 = 29;
 pub const H: i32 = 446;
 #[derive(Default)]
 pub struct System {
+    pub config: crate::config::Config,
+    pub section: usize,
+    pub color: Option<u32>,
+    pub notice: String,
+    pub entries: Vec<crate::config::Entry>,
+    pub query: String,
+    pub results: Vec<usize>,
+    pub selected: usize,
+    pub windows: Vec<String>,
+    pub icons: Vec<usize>,
     pub layout: crate::features::Layout,
     pub clips: crate::features::Clips,
     pub network: String,
@@ -39,6 +52,8 @@ pub struct System {
 }
 pub fn extent(page: i32) -> (i32, i32) {
     match page {
+        SETTINGS => (960, 620),
+        SPOT => (600, 490),
         CTRL => (366, 496),
         CUSTOM => (768, 496),
         CLIPS => (484, 480),
@@ -65,13 +80,15 @@ fn style(v: &View, s: &System) -> Style {
     } else {
         accent(&v.prefs, v.art)
     };
+    let wall = s.color.filter(|_| s.config.wallpaper);
+    let a = wall.map_or(a, |rgb| mix(rgb, 0xffffff, 51));
     if s.light {
         Style {
             bg: 0xfcf7f3,
             card: 0xf1ebe8,
             fg: 0x322527,
             dim: 0x715e5c,
-            accent: 0x794f50,
+            accent: wall.map_or(0x794f50, |rgb| mix(rgb, 0, 49)),
             soft: 0xe9d9d5,
         }
     } else {
@@ -81,8 +98,18 @@ fn style(v: &View, s: &System) -> Style {
             (bg, card)
         };
         Style {
-            bg,
-            card,
+            bg: if v.prefs[9] == 1 {
+                0
+            } else if wall.is_some() || s.config.glass {
+                mix(bg, a, 9)
+            } else {
+                bg
+            },
+            card: if wall.is_some() || s.config.glass {
+                mix(card, a, 12)
+            } else {
+                card
+            },
             fg: 0xf1f5fa,
             dim: 0xb4bfcb,
             accent: a,
@@ -834,7 +861,7 @@ fn perf(d: &mut Canvas, c: &Style, v: &View, s: &System) {
 }
 fn controls(d: &mut Canvas, c: &Style, v: &View, s: &System) {
     d.text(20, 33, 210, 21, c.fg, true, false, "Control center");
-    key(d, c, 6, 266, 14, 38, 38, 6, "", false);
+    key(d, c, SETTINGS, 266, 14, 38, 38, 6, "", false);
     key(d, c, 7, 312, 14, 38, 38, 15, "", false);
     for (i, (id, ic, title, detail)) in [
         (140, 137, "Network", s.network.as_str()),
@@ -966,7 +993,11 @@ pub fn panel(v: &View, sys: &System, k: f32) -> (Pixmap, Vec<Hit>) {
     }
     d.p.data_mut().fill(0);
     d.boxy(0, 0, w, h, 26, c.bg);
-    if v.page == CUSTOM {
+    if v.page == SETTINGS {
+        studio::settings(&mut d, &c, sys, v);
+    } else if v.page == SPOT {
+        studio::spotlight(&mut d, &c, sys);
+    } else if v.page == CUSTOM {
         panels::custom(&mut d, &c, sys);
     } else if v.page == CLIPS {
         panels::clipboard(&mut d, &c, sys);
@@ -1037,7 +1068,7 @@ pub fn panel(v: &View, sys: &System, k: f32) -> (Pixmap, Vec<Hit>) {
                 d.boxy(x + 44, 59, 122, 3, 2, ink);
             }
         }
-        key(&mut d, &c, 6, 659, 13, 39, 37, 6, "", false);
+        key(&mut d, &c, SETTINGS, 659, 13, 39, 37, 6, "", false);
         key(&mut d, &c, 7, 708, 13, 39, 37, 15, "", false);
         match v.page {
             DASH => dashboard(&mut d, &c, v, sys),

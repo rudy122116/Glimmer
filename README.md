@@ -1,14 +1,55 @@
-# Glimmer 0.6
+# Glimmer Desktop 0.7
 
-A Rust desktop bar with a dashboard, media player and performance monitor for Windows 10 (2004 or newer) and Windows 11, x64.
+A Rust desktop shell for Windows x64, with a top bar, tiled windows, wallpaper accents, an app dock and Spotlight. Windows Explorer continues to run. The bar and window layouts target the primary display.
 
-![Sample screens with illustrative hardware values](Glimmer-0.6.png)
+![Glimmer profile chooser](Glimmer-Setup.png)
 
-## First launch
+## Install
 
-If you have the Windows build, extract it, quit the previous overlay and run glimmer.exe. If you downloaded the GitHub source, use the build instructions below. The executable is unsigned. No installer is needed for music, lyrics, notes, calendar, focus timer or Hardware. The old Glimmer settings format is migrated on load.
+Close any previous Glimmer instance. Run **Glimmer-Setup-0.7.0-x64.exe**, pick a profile, optionally enable frosted glass, and click **Install and launch**. Keyboard controls are 1–3 to pick a profile, Space for glass, Enter to install and Escape to cancel. The executable is unsigned.
 
-Glimmer starts as a top bar on the primary display. It asks Explorer to reserve the top edge using Windows AppBar, so maximized windows can use the space beneath it. The regular Windows taskbar stays in place. If registration fails the bar operates as an overlay.
+| Profile | Included |
+| --- | --- |
+| 1 · Top bar | Media, weather, timer, notes, calendar, notifications, performance and control center |
+| 2 · Tiling desktop | Profile 1 plus automatic window tiling and wallpaper-based accents |
+| 3 · Full desktop | Profile 2 plus the dock, Spotlight and primary taskbar hiding |
+
+The installer copies Glimmer to %LOCALAPPDATA%\Glimmer\Desktop and adds a Start menu shortcut and a Windows uninstall entry for the current user. It opens the app after installation. No automatic startup entry is added. Reinstalling sets the selected desktop profile and returns to bar mode. Other saved bar settings, notes and lyrics stay in place.
+
+## Desktop settings
+
+Right-click the bar or press **Ctrl + Alt + G**. Choose **Profiles** to switch modes without reinstalling. The **General** and **Window tiling** pages control inner and outer gaps, the Master split, Grid and Columns. The **Motion** page provides animation, efficiency and visualizer controls.
+
+![Glimmer settings](Glimmer-Settings.png)
+
+| Shortcut | Action |
+| --- | --- |
+| Ctrl + Alt + G | Open or dismiss Settings |
+| Ctrl + Alt + Space | Open Spotlight in the Full desktop profile |
+| Ctrl + Alt + T | Reapply the active layout |
+| Ctrl + Alt + F | Float the focused tiled window or return it to tiling |
+| Ctrl + Alt + M | Move the focused window into the first tile |
+| Esc | Close a panel |
+
+The three tiling shortcuts are active while tiling is enabled. If Windows or another app has already reserved a shortcut, Glimmer shows a notice in Settings.
+
+### Window behavior
+
+Glimmer arranges up to twelve ordinary resizable windows on the main monitor when the window list or layout changes. It skips minimized, maximized, fixed-size and dialog windows. Crowded layouts fall back to Grid or skip placement if there is too little room. Some applications enforce minimum sizes or restrict external changes. Turning tiling off or quitting normally restores recorded positions for eligible windows. A crash may leave windows in their tiled positions.
+
+Glimmer samples the desktop wallpaper locally and uses its most common color group. Supported Windows app frames can take matching caption, text and border colors. Custom title bars and app contents can retain their own styling. **Appearance → Frosted glass** requests Desktop Acrylic for supported Windows 11 builds with a tinted fallback. [Microsoft backdrop documentation](https://learn.microsoft.com/en-us/windows/win32/api/dwmapi/ne-dwmapi-dwm_systembackdrop_type).
+
+### Dock and Spotlight
+
+The dock opens Spotlight, Explorer, Media, Notes and Settings, plus up to seven running windows. It uses window class icons with a text fallback. Spotlight searches open windows, Glimmer actions and .lnk shortcuts in the user and shared Start menus. Type to filter, move with arrow keys and press Enter to launch. The shortcut list is built locally when Spotlight starts.
+
+![Spotlight and dock using illustrative data](Glimmer-Desktop.png)
+
+### Restore the taskbar or uninstall
+
+**Dock & Spotlight → Hide Windows taskbar** controls primary taskbar visibility. The Full desktop profile turns it on by default. Glimmer starts a small helper to restore the hidden taskbar when the dock is disabled, Glimmer quits, or the main process stops unexpectedly. Additional monitors keep their taskbars. If both processes are terminated together and the taskbar stays hidden, restart Windows Explorer from Task Manager.
+
+Use **Settings → Preferences → Quit Glimmer**, then remove **Glimmer Desktop** from Windows Installed apps. Personal data stays in %LOCALAPPDATA%\Glimmer. The running uninstaller moves its executable to the Windows temporary directory. If you separately registered the optional notification package, unregister it as described below before uninstalling.
 
 ## Use the bar
 
@@ -20,7 +61,8 @@ Glimmer starts as a top bar on the primary display. It asks Explorer to reserve 
 | Memory indicator | Open Performance for GPU, CPU and RAM gauges |
 | Timer, notes or bell | Open the corresponding tool |
 | Speaker or sliders | Open Control center |
-| Right-click on the bar or click the grid | Customize widgets, presets, clock, playback buttons and lyric timing |
+| Right-click on the bar | Open Glimmer Settings |
+| Click the grid | Customize widgets, presets, clock, playback buttons and lyric timing |
 | Cloud or temperature | Edit or retry the weather location |
 | Clipboard icon | Open Glimmer’s clipboard history |
 
@@ -42,9 +84,9 @@ Click Weather, enter a city or a city with a country code such as **Łódź, PL*
 
 ## Personalize
 
-- Right-click the bar and choose Minimal, Balanced or Full. Toggle each widget and use its arrows to change priority. Slot 1 is closest to the right-side controls. Lower priority items collapse to icons or disappear when space runs out. Battery appears on supported hardware.
+- Click the grid and choose Minimal, Balanced or Full. Toggle each widget and use its arrows to change priority. Slot 1 is closest to the right-side controls. Lower priority items collapse to icons or disappear when space runs out. Battery appears on supported hardware.
 - Toggle the date, seconds, 12-hour time, track title and artwork, playback buttons, pill backgrounds and compact spacing. The layout is saved in layout.bin. Presets retain your lyric offset.
-- Right-click → Settings → Appearance switches between Top bar and Island. Pick Moon, OLED, Lagoon, Rose, Moss, Ember, Glacier or Plum. Pitch black uses a #000000 base. Choose a fixed accent, Cover to sample artwork, or Theme for the palette default.
+- Settings → Appearance → Palette and accents switches between Top bar and Island. Pick Moon, OLED, Lagoon, Rose, Moss, Ember, Glacier or Plum. Pitch black uses a #000000 base. Choose a fixed accent, Cover to sample artwork, or Theme for the palette default.
 - Size changes the bar height and media area width, or the compact island dimensions in Island mode. Panel width and height adjust the classic tools. The new shell panels fit the primary screen automatically.
 - Preferences controls Spotify priority, always-on-top, banners, timer sound, Auto lyrics and notification access.
 
@@ -84,7 +126,11 @@ With Rust 1.89 or later, MSVC build tools and Windows SDK installed, use a Visua
     cargo test --release --locked
     cargo build --release --locked
     copy target\release\glimmer.exe glimmer.exe
+    cargo build --release --locked --features installer
+    copy target\release\glimmer.exe Glimmer-Setup-0.7.0-x64.exe
 
-The Windows release was cross-compiled for x86_64-pc-windows-gnu. Automated tests cover synthetic timed text, lookup matching, calendar math, settings migration, sizes, wave continuity, lyric progression, pixel alignment at different DPI scales, weather parsing, clipboard limits, bar priorities and power confirmation targets. AppBar placement, power actions, clipboard events, control center integrations, weather, live playback, endpoint metering, notification permissions, LRCLIB requests and WMI readings still need a Windows desktop smoke test.
+The default build runs as a portable app. The installer feature adds self-installation when run outside the installed location. The previews use the Rust renderer and simulated data. To regenerate them set GLIMMER_DESKTOP_PREVIEW=1 and run the tests. The PNGs are written to the parent folder.
+
+Setup, uninstallation, taskbar recovery, window tiling, DWM appearance and hotkeys require verification on a Windows desktop. The Windows release was cross-compiled for x86_64-pc-windows-gnu. Automated tests cover synthetic timed text, lookup matching, calendar math, settings migration, sizes, wave continuity, lyric progression, pixel alignment at different DPI scales, weather parsing, clipboard limits, bar priorities and power confirmation targets. AppBar placement, power actions, clipboard events, control center integrations, weather, live playback, endpoint metering, notification permissions, LRCLIB requests and WMI readings still need a Windows desktop smoke test.
 
 Manrope is distributed under the SIL Open Font License in assets/OFL.txt.

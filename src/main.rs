@@ -3,6 +3,7 @@
 mod actions;
 #[cfg(windows)]
 mod bridge;
+mod config;
 #[cfg(windows)]
 mod desktop;
 mod features;
@@ -11,13 +12,19 @@ mod lookup;
 mod meter;
 #[cfg(windows)]
 mod sensors;
+#[cfg(windows)]
+mod setup;
 mod skin;
 #[cfg(windows)]
 mod ui;
+#[cfg(windows)]
+mod wm;
 fn main() {
     #[cfg(windows)]
     unsafe {
-        ui::run()
+        if !setup::dispatch() {
+            ui::run()
+        }
     }
     #[cfg(not(windows))]
     eprintln!("Glimmer requires Windows.")

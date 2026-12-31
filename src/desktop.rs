@@ -84,7 +84,7 @@ unsafe fn device() -> windows::core::Result<IAudioEndpointVolume> {
         .GetDefaultAudioEndpoint(eRender, eMultimedia)?
         .Activate(CLSCTX_ALL, None)
 }
-pub unsafe fn sound(s: &mut System, change: Option<i32>) {
+unsafe fn sound(s: &mut System, change: Option<i32>) {
     let Ok(dev) = device() else {
         s.vol = None;
         return;
@@ -210,4 +210,34 @@ pub fn networks() -> Receiver<String> {
         }
     });
     rx
+}
+
+pub type Volume = (Option<u32>, bool);
+pub fn audio() -> (Sender<Option<i32>>, Receiver<Volume>) {
+    let (tx, rx) = channel::<Option<i32>>();
+    let (send, out) = channel();
+    std::thread::spawn(move || unsafe {
+        if CoInitializeEx(None, COINIT_MULTITHREADED).is_err() {
+            return;
+        }
+        let mut s = System::default();
+        while let Ok(job) = rx.recv() {
+            let mut value = job;
+            for next in rx.try_iter() {
+                if next.is_none() {
+                    continue;
+                }
+                if next == Some(-1) || value == Some(-1) {
+                    sound(&mut s, value);
+                }
+                value = next;
+            }
+            sound(&mut s, value);
+            if send.send((s.vol, s.muted)).is_err() {
+                break;
+            }
+        }
+        CoUninitialize();
+    });
+    (tx, out)
 }

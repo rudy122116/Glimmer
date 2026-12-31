@@ -37,7 +37,7 @@ pub enum Event {
     Alerts(Vec<(i64, String, String)>),
     Disabled,
 }
-pub fn start() -> (Sender<Command>, Receiver<Event>) {
+pub fn start(mut prefer: bool, mut listen: bool) -> (Sender<Command>, Receiver<Event>) {
     let (tx, rx) = channel();
     let (send, events) = channel();
     std::thread::spawn(move || {
@@ -45,8 +45,6 @@ pub fn start() -> (Sender<Command>, Receiver<Event>) {
             let _ = RoInitialize(RO_INIT_MULTITHREADED);
         }
         let mut manager = None;
-        let mut prefer = true;
-        let mut listen = false;
         let mut last_alert = None::<std::time::Instant>;
         let mut cache = (String::new(), Arc::new(vec![]));
         loop {

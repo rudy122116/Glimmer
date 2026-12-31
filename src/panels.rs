@@ -17,7 +17,7 @@ pub(super) fn custom(d: &mut Canvas, c: &Style, s: &System) {
             false,
         );
     }
-    key(d, c, 6, 575, 15, 116, 36, 6, "Settings", false);
+    key(d, c, SETTINGS, 575, 15, 116, 36, 6, "Settings", false);
     key(d, c, 7, 702, 15, 42, 36, 15, "", false);
     d.text(25, 84, 290, 16, c.fg, true, false, "Widgets");
     d.text(
