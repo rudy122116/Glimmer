@@ -1,12 +1,12 @@
-# Glimmer Desktop 0.8
+# Glimmer Desktop 0.9
 
 A Rust desktop shell for Windows x64, with a top bar, tiled windows, wallpaper accents, an app dock and Spotlight. Windows Explorer continues to run. The bar and window layouts target the primary display.
 
-![Glimmer profile chooser](Glimmer-08-Setup.png)
+![Glimmer profile chooser](Glimmer-09-Setup.png)
 
 ## Install
 
-Close any previous Glimmer instance. Run **Glimmer-Setup-0.8.0-x64.exe**, pick a profile, optionally enable frosted glass, and click **Install Glimmer** or **Update Glimmer**. Keyboard controls are 1–3 to pick a profile, Space for glass, Enter to install and Escape to cancel. The executable is unsigned.
+Close any previous Glimmer instance. Run **Glimmer-Setup-0.9.0-x64.exe**, pick a profile, optionally enable frosted glass, and click **Install Glimmer** or **Update Glimmer**. Keyboard controls are 1–3 to pick a profile, Space for glass, Enter to install and Escape to cancel. The executable is unsigned.
 
 | Profile | Included |
 | --- | --- |
@@ -22,28 +22,28 @@ Right-click the bar or press **Ctrl + Alt + G**. Choose **Profiles** to switch m
 
 Settings stays open when focus changes. Appearance includes eight direct palette choices. Choosing one disables wallpaper overrides. Preferences includes media priority, notification access, lyrics and sound controls. The Animations switch controls a 180 ms opening fade and dock hover transitions.
 
-![Glimmer appearance settings](Glimmer-08-Appearance.png)
+![Window layouts](Glimmer-09-Tiling.png)
 
 | Shortcut | Action |
 | --- | --- |
 | Ctrl + Alt + G | Open or dismiss Settings |
-| Ctrl + Alt + Space | Open Spotlight in the Full desktop profile |
+| Win + Space or Ctrl + Alt + Space | Open Spotlight in the Full desktop profile |
 | Ctrl + Alt + T | Reapply the active layout |
 | Ctrl + Alt + F | Float the focused tiled window or return it to tiling |
 | Ctrl + Alt + M | Move the focused window into the first tile |
 | Esc | Close a panel |
 
-The three tiling shortcuts are active while tiling is enabled. If Windows or another app has already reserved a shortcut, Glimmer shows a notice in Settings.
+Settings → Shortcuts shows which Spotlight shortcuts registered. Windows can reserve Win + Space for input language switching. Turn off Request Win + Space to retain just the alternate shortcut.\n\nThe three tiling shortcuts are active while tiling is enabled. If Windows or another app has already reserved a shortcut, Glimmer shows a notice in Settings.
 
 ### Window behavior
 
-Glimmer arranges up to twelve ordinary resizable windows on the main monitor when the window list or layout changes. It skips minimized, maximized, fixed-size and dialog windows. Crowded layouts fall back to Grid or skip placement if there is too little room. Some applications enforce minimum sizes or restrict external changes. Turning tiling off or quitting normally restores recorded positions for eligible windows. A crash may leave windows in their tiled positions.
+Select Master, Grid or Columns in Window tiling. A lone window returns to its original position unless Expand a single window is enabled. Clear floating exceptions to bring windows back into the layout. Always-on-top windows stay outside the layout.\n\nGlimmer arranges up to twelve ordinary resizable windows on the main monitor when the window list or layout changes. It skips minimized, maximized, fixed-size and dialog windows. Crowded layouts fall back to Grid or skip placement if there is too little room. Some applications enforce minimum sizes or restrict external changes. Turning tiling off or quitting normally restores recorded positions for eligible windows. A crash may leave windows in their tiled positions.
 
 Glimmer samples the desktop wallpaper locally and uses its most common color group. Supported Windows app frames can take matching caption, text and border colors. Custom title bars and app contents can retain their own styling. **Appearance → Frosted glass** requests Desktop Acrylic for supported Windows 11 builds with a tinted fallback. [Microsoft backdrop documentation](https://learn.microsoft.com/en-us/windows/win32/api/dwmapi/ne-dwmapi-dwm_systembackdrop_type).
 
 ### Dock and Spotlight
 
-The dock opens Spotlight, Explorer, Media, Notes and Settings, plus seven running windows per page. Use the arrows to see more. Hover for names, click to focus or restore, and click the active window to minimize. It uses window class icons with a text fallback. Spotlight searches open windows, Glimmer actions and .lnk shortcuts in the user and shared Start menus. Type to filter, move with arrow keys and press Enter to launch. The shortcut list is built locally when Spotlight starts.
+Right-click one of the five built-in shortcuts and select **Unpin from dock**. Settings → Dock & Spotlight lets you restore individual pins or all five. Running windows are separate from pinned shortcuts. If no shortcuts or windows remain, the dock hides and releases the taskbar.\n\n![Dock options](Glimmer-09-Dock.png)\n\nThe dock opens Spotlight, Explorer, Media, Notes and Settings, plus seven running windows per page. Use the arrows to see more. Hover for names, click to focus or restore, and click the active window to minimize. It uses window class icons with a text fallback. Spotlight searches open windows, Glimmer actions and .lnk shortcuts in the user and shared Start menus. Type to filter, move with arrow keys and press Enter to launch. The shortcut list is built locally when Spotlight starts.
 
 ![Spotlight and dock using illustrative data](Glimmer-08-Desktop.png)
 
@@ -100,7 +100,7 @@ The renderer targets a 16 ms interval for the wave and circular meter, and 20 ms
 
 **Auto lyrics is enabled by default.** With a title and artist available and no local timed file, Glimmer sends those two fields to [LRCLIB](https://lrclib.net/docs) over HTTPS. This applies to media sessions beyond Spotify. Turn Auto lyrics off in Preferences to stop automatic requests. Search performs a manual lookup. Match selection uses normalized title, artist and the closest reported duration within 4.5 seconds when known. There is no guarantee of a timed match. Results stay in memory. There is no Spotify login or audio upload.
 
-A tinted row highlights the active lyric. The line changes at its timestamp. The moving highlight estimates progress between line timestamps, so it may differ from the sung word timing. Use Expand lyrics in Media or click a lyric in the classic player. Click a line in Media or the expanded lyrics to seek. The player must support accurate timeline reporting. In the classic player use × to clear lyrics for this track, then choose .lrc file for your own UTF-8 timed text. Imported files are copied locally. Clearing removes the copy, leaving the original intact. The bundled Manrope font has limited coverage for non-Latin scripts.
+To correct a mistimed song, choose **Sync line** in Media and click the visible line just as it starts. The offset is saved locally by title and artist. The minus and plus buttons adjust the song by 100 ms. Reset clears just the song adjustment, leaving the global offset in place. A fixed adjustment cannot correct lyrics from a different recording or inconsistent line timestamps.\n\nA tinted row highlights the active lyric. The line changes at its timestamp. The moving highlight estimates progress between line timestamps, so it may differ from the sung word timing. Use Expand lyrics in Media or click a lyric in the classic player. Click a line in Media or the expanded lyrics to seek. The player must support accurate timeline reporting. In the classic player use × to clear lyrics for this track, then choose .lrc file for your own UTF-8 timed text. Imported files are copied locally. Clearing removes the copy, leaving the original intact. The bundled Manrope font has limited coverage for non-Latin scripts.
 
 ## Hardware
 
@@ -129,7 +129,7 @@ With Rust 1.89 or later, MSVC build tools and Windows SDK installed, use a Visua
     cargo build --release --locked
     copy target\release\glimmer.exe glimmer.exe
     cargo build --release --locked --features installer
-    copy target\release\glimmer.exe Glimmer-Setup-0.8.0-x64.exe
+    copy target\release\glimmer.exe Glimmer-Setup-0.9.0-x64.exe
 
 The default build runs as a portable app. The installer feature adds self-installation when run outside the installed location. The previews use the Rust renderer and simulated data. To regenerate them set GLIMMER_DESKTOP_PREVIEW=1 and run the tests. The PNGs are written to the parent folder.
 

@@ -233,7 +233,8 @@ unsafe extern "system" fn collect(h: HWND, data: isize) -> i32 {
         return 1;
     }
     let style = GetWindowLongW(h, GWL_STYLE) as u32;
-    let tile = style & WS_THICKFRAME != 0
+    let tile = GetWindowLongW(h, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST == 0
+        && style & WS_THICKFRAME != 0
         && style & WS_CAPTION == WS_CAPTION
         && IsIconic(h) == 0
         && IsZoomed(h) == 0
@@ -248,6 +249,33 @@ unsafe extern "system" fn collect(h: HWND, data: isize) -> i32 {
     1
 }
 unsafe fn move_to(h: HWND, Area(x, y, w, hgt): Area) {
+    let mut r: RECT = zeroed();
+    let mut frame: RECT = zeroed();
+    let (mut x, mut y, mut w, mut hgt) = (x, y, w, hgt);
+    if GetWindowRect(h, &mut r) != 0
+        && DwmGetWindowAttribute(
+            h,
+            DWMWA_EXTENDED_FRAME_BOUNDS as _,
+            (&mut frame as *mut RECT).cast(),
+            std::mem::size_of::<RECT>() as _,
+        ) >= 0
+    {
+        let margins = [
+            frame.left - r.left,
+            frame.top - r.top,
+            r.right - frame.right,
+            r.bottom - frame.bottom,
+        ];
+        if margins.iter().all(|n| (0..=32).contains(n)) {
+            x -= margins[0];
+            y -= margins[1];
+            w += margins[0] + margins[2];
+            hgt += margins[1] + margins[3];
+        }
+    }
+    place_raw(h, Area(x, y, w, hgt));
+}
+unsafe fn place_raw(h: HWND, Area(x, y, w, hgt): Area) {
     SetWindowPos(
         h,
         nil(),
@@ -314,18 +342,36 @@ impl Manager {
             UnregisterHotKey(h, 5);
             self.tiling_key = false;
         }
-        if s.config.spot && !self.hot {
-            self.hot = RegisterHotKey(h, 3, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 32) != 0;
+        if s.config.spot {
+            if !s.prefer_alt && !s.win_space {
+                s.win_space = RegisterHotKey(h, 6, MOD_WIN | MOD_NOREPEAT, 32) != 0;
+            }
+            if s.prefer_alt && s.win_space {
+                UnregisterHotKey(h, 6);
+                s.win_space = false;
+            }
             if !self.hot {
-                s.notice = "Spotlight shortcut in use. Click the dock search icon.".into();
+                self.hot = RegisterHotKey(h, 3, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 32) != 0;
             }
             if self.indexed.is_none() && self.programs.is_empty() {
                 self.indexed = Some(apps());
             }
-        } else if !s.config.spot && self.hot {
-            UnregisterHotKey(h, 3);
-            self.hot = false;
+        } else {
+            if self.hot {
+                UnregisterHotKey(h, 3);
+                self.hot = false;
+            }
+            if s.win_space {
+                UnregisterHotKey(h, 6);
+                s.win_space = false;
+            }
         }
+        s.fallback = self.hot;
+    }
+    pub fn reset_floating(&mut self) {
+        self.floating.clear();
+        self.master = None;
+        self.force = true;
     }
     pub fn results(&self, s: &mut System) {
         s.entries = vec![];
@@ -367,7 +413,7 @@ impl Manager {
                 self.floating.insert(h, pid(h));
                 if let Some((p, area)) = self.saved.remove(&h) {
                     if p == pid(h) {
-                        move_to(h, area);
+                        place_raw(h, area);
                     }
                 }
             }
@@ -382,7 +428,7 @@ impl Manager {
         self.floating.clear();
         for (h, (p, area)) in self.saved.drain() {
             if pid(h) == p && IsIconic(h) == 0 && IsZoomed(h) == 0 {
-                move_to(h, area);
+                place_raw(h, area);
             }
         }
         self.last = None;
@@ -392,7 +438,7 @@ impl Manager {
         self.taskbar(h, false);
         self.restore();
         self.theme(&[], None);
-        for id in 1..=5 {
+        for id in 1..=6 {
             UnregisterHotKey(h, id);
         }
     }
@@ -465,9 +511,13 @@ impl Manager {
             changed = true;
         }
         if !c.tile {
+            s.tiles_count = 0;
             if self.last.is_some() || !self.saved.is_empty() {
                 self.restore();
             }
+            return changed;
+        }
+        if GetAsyncKeyState(VK_LBUTTON as i32) < 0 && !self.force {
             return changed;
         }
         let mut rc: RECT = zeroed();
@@ -498,6 +548,16 @@ impl Manager {
             }
         }
         ids.truncate(12);
+        if ids.len() == 1 && !s.solo {
+            let only = ids[0];
+            if let Some((p, old)) = self.saved.remove(&only) {
+                if pid(only) == p {
+                    place_raw(only, old);
+                }
+            }
+            ids.clear();
+        }
+        s.tiles_count = ids.len();
         let geometry = Config {
             layout: c.layout,
             gap: c.gap,

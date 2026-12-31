@@ -15,6 +15,14 @@ pub const CITY: i32 = 29;
 pub const H: i32 = 446;
 #[derive(Default)]
 pub struct System {
+    pub removed: u8,
+    pub solo: bool,
+    pub win_space: bool,
+    pub fallback: bool,
+    pub prefer_alt: bool,
+    pub track_ms: i32,
+    pub calibrating: bool,
+    pub tiles_count: usize,
     pub config: crate::config::Config,
     pub section: usize,
     pub color: Option<u32>,
@@ -52,6 +60,23 @@ pub struct System {
     pub free: u64,
     pub disk: u64,
     pub light: bool,
+}
+impl System {
+    pub fn pins(&self) -> usize {
+        5 - (self.removed & 31).count_ones() as usize
+    }
+    pub fn timing(&self) -> i32 {
+        self.layout.offset + self.track_ms
+    }
+    pub fn shortcut(&self) -> &'static str {
+        match (self.win_space, self.fallback) {
+            (true, true) => "Win + Space  /  Ctrl + Alt + Space",
+            (true, false) => "Win + Space",
+            (false, true) => "Ctrl + Alt + Space",
+            _ if self.config.spot => "Shortcut unavailable",
+            _ => "Spotlight off",
+        }
+    }
 }
 pub fn extent(page: i32) -> (i32, i32) {
     match page {
@@ -749,7 +774,24 @@ fn media(d: &mut Canvas, c: &Style, v: &View, s: &System) {
         false,
     );
     d.boxy(519, 76, 231, 350, 23, c.card);
-    d.text(535, 106, 199, 16, c.fg, true, true, "Lyrics");
+    if v.lines.is_empty() {
+        d.text(535, 106, 199, 16, c.fg, true, true, "Lyrics");
+    } else {
+        key(d, c, 470, 527, 85, 36, 32, 36, "", false);
+        key(d, c, 471, 707, 85, 36, 32, 37, "", false);
+        key(
+            d,
+            c,
+            472,
+            566,
+            85,
+            138,
+            32,
+            -1,
+            &format!("{:+} ms  ·  Reset", v.sync),
+            false,
+        );
+    }
     if v.lines.is_empty() {
         d.text(
             529,
@@ -792,8 +834,33 @@ fn media(d: &mut Canvas, c: &Style, v: &View, s: &System) {
                 d.hit(110 + i, 526, y - 17, 217, 34);
             }
         }
-        d.hit(24, 527, 384, 215, 37);
-        d.text(530, 401, 209, 13, c.accent, true, true, "Expand lyrics");
+        key(
+            d,
+            c,
+            473,
+            528,
+            384,
+            107,
+            34,
+            -1,
+            if s.calibrating { "Cancel" } else { "Sync line" },
+            s.calibrating,
+        );
+        key(d, c, 24, 639, 384, 102, 34, -1, "Expand", false);
+        d.text(
+            258,
+            410,
+            257,
+            12,
+            c.accent,
+            true,
+            true,
+            if s.calibrating {
+                "Tap a line when you hear it start"
+            } else {
+                "− later    /    + earlier    ·    100 ms"
+            },
+        );
     }
 }
 fn perf(d: &mut Canvas, c: &Style, v: &View, s: &System) {
@@ -1185,6 +1252,9 @@ mod tests {
             };
             let (full, hits) = panel(&v, &s, k);
             assert!(hits.iter().any(|e| e.0 == 109));
+            for id in [470, 471, 472, 473, 24] {
+                assert!(hits.iter().any(|e| e.0 == id), "missing {id}");
+            }
             let layer = lyric_strip(&v, &s, k);
             let x = (526. * k).round() as u32;
             let y = (239. * k).round() as u32;

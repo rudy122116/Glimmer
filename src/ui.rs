@@ -138,6 +138,13 @@ impl App {
     fn px(&self, n: i32) -> i32 {
         (n * self.dpi + 48) / 96
     }
+    fn save_timing(&mut self, ms: i32) {
+        self.system.track_ms = ms.clamp(-60000, 60000);
+        let _ = fs::write(
+            data(&(key(&self.song) + ".sync")),
+            self.system.track_ms.to_string(),
+        );
+    }
     fn pos(&self) -> i64 {
         (self.song.pos
             + if self.song.playing {
@@ -228,7 +235,9 @@ impl App {
         self.shelf_hover = 0;
         self.system.lift = [0.; 12];
         let c = self.system.config;
-        let show = c.dock && !self.shelf.is_null();
+        let show = c.dock
+            && !self.shelf.is_null()
+            && (self.system.pins() > 0 || !self.system.windows.is_empty());
         if !show {
             self.manager.taskbar(self.h, false);
         }
@@ -270,13 +279,18 @@ impl App {
         InvalidateRect(self.shelf, nil(), 0);
     }
     unsafe fn sync_shell(&mut self, force: bool) {
+        let count = self.system.tiles_count;
         let changed = self
             .manager
             .sync(&mut self.system, self.dpi, self.dock.rc.bottom);
+        if count != self.system.tiles_count && self.page == SETTINGS {
+            InvalidateRect(self.h, nil(), 0);
+        }
         if changed || force {
             if force
                 || self.shelf_hits.len()
-                    != 5 + self.system.windows.len().min(7)
+                    != self.system.pins()
+                        + self.system.windows.len().min(7)
                         + if self.system.windows.len() > 7 { 2 } else { 0 }
             {
                 self.position_shelf();
@@ -340,7 +354,7 @@ impl App {
             let n = (self.system.config.size as f32 * (0.68 + 0.09 * lift) * k).round() as i32;
             let x = (17
                 + if self.system.windows.len() > 7 { 32 } else { 0 }
-                + (5 + i as i32) * stride
+                + (self.system.pins() as i32 + i as i32) * stride
                 + stride / 2) as f32
                 * k;
             let y = (self.system.config.size as f32 + 20.) * k / 2. - 5. * lift * k;
@@ -819,7 +833,9 @@ impl App {
         while let Ok(ev) = self.rx.try_recv() {
             match ev {
                 Event::Music(mut s) => {
-                    let track = s.title != self.song.title || s.artist != self.song.artist;
+                    let track = s.title != self.song.title
+                        || s.artist != self.song.artist
+                        || s.album != self.song.album;
                     changed |= track
                         || self.song.playing != s.playing
                         || !std::sync::Arc::ptr_eq(&s.art, &self.song.art) && !s.art.is_empty()
@@ -832,12 +848,25 @@ impl App {
                             s.pos += t.elapsed().as_millis() as i64;
                         }
                         if !track && self.song.playing {
-                            s.pos = crate::features::reconcile(self.pos(), s.pos);
+                            s.pos = if s.raw == self.song.raw
+                                || (s.stamp > 0 && s.stamp < self.song.stamp)
+                            {
+                                self.pos()
+                            } else {
+                                crate::features::reconcile(self.pos(), s.pos)
+                            };
                         }
                     }
                     self.song = s;
                     self.sample = Instant::now();
                     if track {
+                        self.system.calibrating = false;
+                        self.system.track_ms =
+                            fs::read_to_string(data(&(key(&self.song) + ".sync")))
+                                .ok()
+                                .and_then(|v| v.parse::<i32>().ok())
+                                .unwrap_or_default()
+                                .clamp(-60000, 60000);
                         if self.page == 24 {
                             self.page = 1;
                         }
@@ -941,6 +970,60 @@ impl App {
                     desktop::storage(&mut self.system);
                 }
             }
+            460..=465 | 483 | 485 => {
+                match id {
+                    460..=464 => self.system.removed ^= 1 << (id - 460),
+                    465 => self.system.removed = 0,
+                    483 => self.system.solo ^= true,
+                    _ => self.system.prefer_alt ^= true,
+                }
+                if fs::write(
+                    data("options.bin"),
+                    [
+                        self.system.removed,
+                        self.system.solo as u8,
+                        self.system.prefer_alt as u8,
+                    ],
+                )
+                .is_err()
+                {
+                    self.system.notice = "Could not save options".into();
+                }
+                self.manager.bindings(self.h, &mut self.system);
+                self.manager.force = id == 483;
+                self.sync_shell(true);
+                InvalidateRect(self.h, nil(), 0);
+                return;
+            }
+            480..=482 | 484 => {
+                if id == 484 {
+                    self.manager.reset_floating();
+                } else {
+                    self.system.config.layout = (id - 480) as u8;
+                    self.system.config.tile = true;
+                    let _ = fs::write(data("desktop.bin"), self.system.config.bytes());
+                    self.manager.bindings(self.h, &mut self.system);
+                }
+                self.manager.force = true;
+                self.sync_shell(true);
+                self.system.notice.clear();
+                InvalidateRect(self.h, nil(), 0);
+                return;
+            }
+            470..=473 if self.page == MEDIA => {
+                if id == 473 {
+                    self.system.calibrating ^= true;
+                } else {
+                    self.system.calibrating = false;
+                    self.save_timing(match id {
+                        470 => self.system.track_ms - 100,
+                        471 => self.system.track_ms + 100,
+                        _ => 0,
+                    });
+                }
+                InvalidateRect(self.h, nil(), 0);
+                return;
+            }
             310..=318 => {
                 self.system.notice.clear();
                 self.status.clear();
@@ -949,7 +1032,7 @@ impl App {
             }
             320..=349 => {
                 if id == 349 {
-                    self.system.notice = "Layout reapplied".into();
+                    self.system.notice.clear();
                     InvalidateRect(self.h, nil(), 0);
                     self.manager.force = true;
                     self.sync_shell(true);
@@ -1194,11 +1277,19 @@ impl App {
             }
             24 => self.page = 24,
             107..=113 => {
-                let offset = self.system.layout.offset as i64;
-                let pos = self.pos() + offset;
-                let k = self.lines.partition_point(|x| x.0 <= pos) as i32 - 1;
+                let offset = self.system.timing() as i64;
+
+                let k = self.lyric_index;
                 if let Some((ms, _)) = self.lines.get((k + id - 110) as usize) {
-                    let _ = self.tx.send(Command::Seek((*ms - offset).max(0)));
+                    if self.page == MEDIA && self.system.calibrating {
+                        let shift =
+                            crate::features::align(*ms, self.pos(), self.system.layout.offset);
+                        self.save_timing(shift);
+                        self.system.calibrating = false;
+                        InvalidateRect(self.h, nil(), 0);
+                    } else {
+                        let _ = self.tx.send(Command::Seek((*ms - offset).max(0)));
+                    }
                 }
                 return;
             }
@@ -1305,6 +1396,9 @@ impl App {
             }
             _ => return,
         }
+        if self.page != MEDIA {
+            self.system.calibrating = false;
+        }
         let monitoring = |p| matches!(p, 16 | DASH | PERF);
         if monitoring(old_page) != monitoring(self.page) {
             let _ = self.monitor.send(monitoring(self.page));
@@ -1369,7 +1463,7 @@ impl App {
         if !matches!(self.page, 1 | 24 | MEDIA) || !self.song.playing || self.lines.is_empty() {
             return;
         }
-        let pos = self.pos() + self.system.layout.offset as i64;
+        let pos = self.pos() + self.system.timing() as i64;
         let k = self.lines.partition_point(|x| x.0 <= pos) as i32 - 1;
         if k != self.lyric_index {
             InvalidateRect(self.h, nil(), 0);
@@ -1502,7 +1596,7 @@ impl App {
         let song = &self.song;
         let v = View {
             page: self.page,
-            sync: self.system.layout.offset,
+            sync: self.system.timing(),
             hover: if bar { self.bar_hover } else { self.hover },
             prefs: self.prefs,
             metrics: self.metrics,
@@ -1672,7 +1766,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: usize, lp: isize) -> isize {
             let id = match wp {
                 1 => SETTINGS,
                 2 => 349,
-                3 => SPOT,
+                3 | 6 => SPOT,
                 _ => return None,
             };
             if a.page == id {
@@ -1863,6 +1957,42 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: usize, lp: isize) -> isize {
             }
             WM_MOUSEWHEEL if a.page == CLIPS && !bar => {
                 a.action(if (wp >> 16) as i16 > 0 { 172 } else { 173 }, 0)
+            }
+            WM_RBUTTONUP if shelf => {
+                let pin = match target {
+                    SPOT | DASH => Some(0),
+                    450 => Some(1),
+                    MEDIA => Some(2),
+                    4 => Some(3),
+                    SETTINGS => Some(4),
+                    _ => None,
+                };
+                if let Some(i) = pin {
+                    let menu = CreatePopupMenu();
+                    let mut pt = zeroed();
+                    GetCursorPos(&mut pt);
+                    if !menu.is_null() {
+                        AppendMenuW(menu, MF_STRING, 1, w("Unpin from dock").as_ptr());
+                        AppendMenuW(menu, MF_STRING, 2, w("Dock settings").as_ptr());
+                        let choice = TrackPopupMenu(
+                            menu,
+                            TPM_RETURNCMD | TPM_NONOTIFY,
+                            pt.x,
+                            pt.y,
+                            0,
+                            a.h,
+                            nil(),
+                        );
+                        DestroyMenu(menu);
+                        if choice == 1 {
+                            a.action(460 + i, 0);
+                        } else if choice == 2 {
+                            a.action(312, 0);
+                        }
+                    }
+                } else {
+                    a.action(312, 0);
+                }
             }
             WM_RBUTTONUP => a.action(
                 if matches!(a.page, SETTINGS | POWER) {
@@ -2055,7 +2185,11 @@ pub unsafe fn run() {
     let (display, levels) = desktop::displays();
     let (audio, volume) = desktop::audio();
     let (color_tx, colors) = wm::colors();
+    let options = fs::read(data("options.bin")).unwrap_or_default();
     let mut system = shell::System {
+        removed: options.first().copied().unwrap_or(0) & 31,
+        solo: options.get(1) == Some(&1),
+        prefer_alt: options.get(2) == Some(&1),
         config: config::Config::load(&fs::read(data("desktop.bin")).unwrap_or_default()),
         layout: crate::features::Layout::load(&fs::read(data("layout.bin")).unwrap_or_default()),
         network: "Checking…".into(),

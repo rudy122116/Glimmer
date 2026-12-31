@@ -20,6 +20,8 @@ pub struct Song {
     pub artist: String,
     pub playing: bool,
     pub pos: i64,
+    pub stamp: i64,
+    pub raw: i64,
     pub len: i64,
     pub art: Arc<Vec<u8>>,
     pub spotify: bool,
@@ -47,15 +49,25 @@ pub fn start(mut prefer: bool, mut listen: bool) -> (Sender<Command>, Receiver<E
         let mut manager = None;
         let mut last_alert = None::<std::time::Instant>;
         let mut cache = (String::new(), Arc::new(vec![]));
+        let mut retry = true;
         loop {
             if manager.is_none() {
                 manager = Manager::RequestAsync().and_then(|a| a.get()).ok()
             }
             let session = manager.as_ref().and_then(|m| select(m, prefer).ok());
-            let song = session
-                .as_ref()
-                .and_then(|s| read(s, &mut cache).ok())
-                .unwrap_or_default();
+            let song = match session.as_ref() {
+                Some(s) => match read(s, &mut cache) {
+                    Ok(song) => song,
+                    Err(_) if retry => {
+                        retry = false;
+                        std::thread::sleep(Duration::from_millis(250));
+                        continue;
+                    }
+                    Err(_) => Song::default(),
+                },
+                None => Song::default(),
+            };
+            retry = true;
             let idle = !song.playing;
             if send.send(Event::Music(song)).is_err() {
                 break;
@@ -142,14 +154,18 @@ fn read(s: &Session, cache: &mut (String, Arc<Vec<u8>>)) -> Result<Song> {
     if let Ok(t) = s.GetTimelineProperties() {
         song.len = t.EndTime()?.Duration / 10000;
         song.pos = t.Position()?.Duration / 10000;
+        song.raw = song.pos;
         if playing {
             let now = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .unwrap_or_default()
                 .as_millis() as i64
                 + 11644473600000;
-            let delta = now - t.LastUpdatedTime()?.UniversalTime / 10000;
-            if (0..86400000).contains(&delta) {
+            song.stamp = t.LastUpdatedTime()?.UniversalTime / 10000;
+            let delta = now - song.stamp;
+            if (0..86400000).contains(&delta)
+                && (song.len == 0 || song.raw + delta <= song.len + 1000)
+            {
                 song.pos += delta
             }
         }

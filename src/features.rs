@@ -149,6 +149,15 @@ impl Layout {
         s + suffix
     }
 }
+pub fn align(line: i64, position: i64, global: i32) -> i32 {
+    (line - position - global as i64).clamp(-60000, 60000) as i32
+}
+#[test]
+fn calibration() {
+    for (line, pos, offset) in [(21000, 19100, 300), (21000, 23300, -100)] {
+        assert_eq!(pos + offset as i64 + align(line, pos, offset) as i64, line);
+    }
+}
 pub fn reconcile(projected: i64, reported: i64) -> i64 {
     let error = reported - projected;
     if error.abs() > 450 {
