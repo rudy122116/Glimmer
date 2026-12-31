@@ -1,4 +1,9 @@
 use super::*;
+#[path = "panels.rs"]
+mod panels;
+pub const POWER: i32 = 156;
+pub const CLIPS: i32 = 157;
+pub const CUSTOM: i32 = 158;
 pub const DASH: i32 = 25;
 pub const MEDIA: i32 = 26;
 pub const PERF: i32 = 27;
@@ -7,6 +12,16 @@ pub const CITY: i32 = 29;
 pub const H: i32 = 446;
 #[derive(Default)]
 pub struct System {
+    pub layout: crate::features::Layout,
+    pub clips: crate::features::Clips,
+    pub network: String,
+    pub os_light: bool,
+    pub second: u16,
+    pub pending: Option<i32>,
+    pub problem: String,
+    pub weather_error: String,
+    pub matched: String,
+    pub screen: (i32, i32),
     pub album: String,
     pub name: String,
     pub computer: String,
@@ -24,8 +39,11 @@ pub struct System {
 }
 pub fn extent(page: i32) -> (i32, i32) {
     match page {
-        CTRL => (366, 426),
-        CITY => (400, 218),
+        CTRL => (366, 496),
+        CUSTOM => (768, 496),
+        CLIPS => (484, 480),
+        POWER => (960, 660),
+        CITY => (400, 250),
         _ => (768, H),
     }
 }
@@ -78,7 +96,7 @@ fn canvas(w: i32, h: i32, k: f32, c: &Style, hover: i32) -> Canvas {
     Canvas {
         p,
         s: k,
-        fonts: [font(520.), font(720.)],
+        fonts: fonts(),
         a: c.accent,
         hover,
         hits: vec![],
@@ -201,13 +219,19 @@ pub fn bar(v: &View, sys: &System, w: i32, k: f32) -> (Pixmap, Vec<Hit>) {
     let mut d = canvas(w, h, k, &c, v.hover);
     let y = h / 2;
     let mid = w / 2;
-    let clock_w = if w >= 740 { 178 } else { 78 };
+    let cfg = &sys.layout;
+    let show_date = cfg.date && w >= 740;
+    let time_w = 76 + if cfg.seconds { 24 } else { 0 } + if cfg.twelve { 30 } else { 0 };
+    let clock_w = time_w + if show_date { 108 } else { 0 };
     let l = mid - clock_w / 2;
     d.boxy(0, h - 1, w, 1, 0, mix(c.bg, c.fg, 10));
-    d.hit(DASH, 0, 0, 48, h);
+    d.hit(POWER, 0, 0, 48, h);
+    if v.hover == POWER {
+        d.boxy(5, 3, 38, h - 6, 13, c.soft);
+    }
     d.icon(0, 24, y, 23, c.accent);
     let space = l - 58;
-    if space >= 58 {
+    if cfg.media && space >= 58 {
         let end = space.min(176 + v.prefs[10] as i32 * 6);
         d.hit(MEDIA, 48, 0, end, h);
         if !v.title.is_empty() {
@@ -230,7 +254,7 @@ pub fn bar(v: &View, sys: &System, w: i32, k: f32) -> (Pixmap, Vec<Hit>) {
             d.icon(1, 63, y, 18, c.dim);
             d.text(82, y, end - 42, 14, c.dim, true, false, "Media");
         }
-        if space - end >= 108 {
+        if cfg.buttons && space - end >= 90 {
             for (i, id) in [10, 11, 12].into_iter().enumerate() {
                 let x = 48 + end + i as i32 * 30;
                 d.hit(id, x, 0, 30, h);
@@ -245,107 +269,135 @@ pub fn bar(v: &View, sys: &System, w: i32, k: f32) -> (Pixmap, Vec<Hit>) {
         }
     }
     d.hit(DASH, l, 0, clock_w, h);
-    d.boxy(
-        l,
-        y - 14,
-        clock_w,
-        28,
-        14,
-        if v.page == DASH || v.hover == DASH {
-            c.soft
-        } else {
-            c.card
-        },
-    );
-    if clock_w > 100 {
-        d.text(l + 6, y, 94, 13, c.dim, true, true, &date(v));
-        d.boxy(l + 105, y - 7, 1, 14, 0, c.dim);
-    }
-    d.text(l + clock_w - 70, y, 62, 15, c.fg, true, true, v.now);
-    let mut right = w - 12;
-    for (id, ic) in [(CTRL, 6), (2, 2), (4, 4), (3, 3)] {
-        let ww = if id == 3 && v.running { 90 } else { 36 };
-        if right - ww < mid + clock_w / 2 + 4 {
-            break;
-        }
-        right -= ww;
-        d.hit(id, right, 0, ww, h);
-        if v.page == id || v.hover == id {
-            d.boxy(right + 2, y - 14, ww - 4, 28, 14, c.soft);
-        }
-        d.icon(
-            ic,
-            right + 18,
-            y,
-            19,
-            if id == CTRL { c.accent } else { c.fg },
-        );
-        if ww > 40 {
-            d.text(
-                right + 31,
-                y,
-                57,
-                13,
-                c.accent,
-                true,
-                true,
-                &clock(v.time + 999),
-            );
-        }
-        if id == 2 && !v.history.is_empty() {
-            d.boxy(right + 23, y - 10, 7, 7, 4, c.accent);
-        }
-    }
-    let min = mid + clock_w / 2 + 8;
-    if right - min >= 84 {
-        right -= 80;
-        d.hit(CTRL, right, 0, 80, h);
-        d.icon(
-            if sys.muted { 134 } else { 130 },
-            right + 16,
-            y,
-            19,
-            c.accent,
-        );
-        d.text(
-            right + 30,
-            y,
-            46,
-            13,
-            c.fg,
-            true,
-            true,
-            &if sys.muted {
-                "Off".into()
+    if cfg.chips || v.hover == DASH || v.page == DASH {
+        d.boxy(
+            l,
+            y - 14,
+            clock_w,
+            28,
+            14,
+            if v.hover == DASH || v.page == DASH {
+                c.soft
             } else {
-                pct(sys.vol)
+                c.card
             },
         );
     }
-    if let Some(b) = sys.battery {
-        if right - min > 84 {
-            right -= 78;
-            d.icon(135, right + 16, y, 19, c.dim);
-            d.text(right + 29, y, 46, 13, c.fg, true, true, &format!("{b}%"));
-            d.hit(CTRL, right, 0, 78, h);
-        }
+    if show_date {
+        d.text(l + 6, y, 94, 13, c.dim, true, true, &date(v));
+        d.boxy(l + 105, y - 7, 1, 14, 0, c.dim);
     }
-    if right - min > 58 {
-        let ww = if right - min > 142 { 137 } else { 46 };
+    d.text(
+        l + clock_w - time_w,
+        y,
+        time_w,
+        15,
+        c.fg,
+        true,
+        true,
+        &cfg.clock(v.now, sys.second),
+    );
+    let mut right = w - 8;
+    let min = l + clock_w + 8;
+    for idx in [10u8, 11].into_iter().chain(cfg.order) {
+        if idx < 10 && !cfg.show[idx as usize] {
+            continue;
+        }
+        let (id, icon, label, extra) = match idx {
+            10 => (CTRL, 6, String::new(), 0),
+            11 => (CUSTOM, 152, String::new(), 0),
+            0 => (2, 2, String::new(), 0),
+            1 => (4, 4, String::new(), 0),
+            2 if v.running => (3, 3, clock(v.time + 999), 57),
+            2 => (3, 3, String::new(), 0),
+            3 => (
+                CTRL,
+                if sys.muted { 134 } else { 130 },
+                if sys.muted {
+                    "Off".into()
+                } else {
+                    pct(sys.vol)
+                },
+                44,
+            ),
+            4 => {
+                if let Some(b) = sys.battery {
+                    (CTRL, 135, format!("{b}%"), 43)
+                } else {
+                    continue;
+                }
+            }
+            5 => (PERF, 16, pct(v.metrics.ram), 44),
+            6 => (
+                140,
+                137,
+                sys.network.clone(),
+                if cfg.dense { 0 } else { 99 },
+            ),
+            7 => (
+                CITY,
+                if sys.condition == "Clear" { 132 } else { 131 },
+                if sys.weather.is_empty() {
+                    "City".into()
+                } else {
+                    sys.weather.clone()
+                },
+                51,
+            ),
+            8 => (CLIPS, 167, String::new(), 0),
+            _ => (
+                DASH,
+                154,
+                format!("{}h {:02}m", sys.uptime / 60, sys.uptime % 60),
+                72,
+            ),
+        };
+        let base = if cfg.dense { 32 } else { 39 };
+        let ww = if right - base - extra >= min {
+            base + extra
+        } else if right - base >= min {
+            base
+        } else {
+            continue;
+        };
         right -= ww;
-        d.hit(PERF, right, 0, ww, h);
-        d.icon(16, right + 17, y, 18, c.accent);
-        if ww > 50 {
+        d.hit(id, right, 0, ww, h);
+        let hot = v.hover == id || v.page == id;
+        if hot || (cfg.chips && ww > base) {
+            d.boxy(
+                right + 2,
+                y - 14,
+                ww - 4,
+                28,
+                14,
+                if hot { c.soft } else { c.card },
+            );
+        }
+        d.icon(
+            icon,
+            right + base / 2,
+            y,
+            18,
+            if idx == 10 || ww > base || hot {
+                c.accent
+            } else {
+                c.fg
+            },
+        );
+        if ww > base {
             d.text(
-                right + 32,
+                right + base - 3,
                 y,
-                100,
+                extra - 4,
                 13,
-                c.dim,
+                c.fg,
                 true,
                 false,
-                &format!("RAM  {}", pct(v.metrics.ram)),
+                &label,
             );
+        }
+        if (id == 2 && !v.history.is_empty()) || ((id == CLIPS || idx == 10) && sys.clips.enabled) {
+            d.boxy(right + base / 2 + 5, y - 10, 7, 7, 4, c.accent);
         }
     }
     if let Some((src, msg)) = v.banner {
@@ -428,7 +480,11 @@ fn dashboard(d: &mut Canvas, c: &Style, v: &View, sys: &System) {
         87,
         120,
         110,
-        if sys.weather.is_empty() { 19 } else { 23 },
+        if sys.weather.is_empty() || !sys.weather_error.is_empty() {
+            18
+        } else {
+            23
+        },
         c.fg,
         true,
         false,
@@ -446,7 +502,9 @@ fn dashboard(d: &mut Canvas, c: &Style, v: &View, sys: &System) {
         c.dim,
         false,
         false,
-        if sys.city.is_empty() {
+        if !sys.weather_error.is_empty() {
+            "Tap to retry"
+        } else if sys.city.is_empty() {
             "Set city"
         } else {
             &sys.city
@@ -543,6 +601,8 @@ pub fn radial(v: &View, s: &System, k: f32) -> Pixmap {
     let c = style(v, s);
     let mut d = canvas(248, 248, k, &c, 0);
     disc(&mut d, v, 124, 124, 81);
+    let mut strokes = [PathBuilder::new(), PathBuilder::new()];
+    let played = progress(v) * 88.;
     for i in 0..88 {
         let angle = std::f32::consts::TAU * i as f32 / 88.;
         let n = if v.playing {
@@ -554,19 +614,17 @@ pub fn radial(v: &View, s: &System, k: f32) -> Pixmap {
         } else {
             6.
         };
-        let mut p = PathBuilder::new();
+        let p = &mut strokes[((i as f32) < played) as usize];
         p.move_to(124. + angle.cos() * 89., 124. + angle.sin() * 89.);
         p.line_to(
             124. + angle.cos() * (89. + n),
             124. + angle.sin() * (89. + n),
         );
-        let col = if (i as f32) < progress(v) * 88. {
-            c.accent
-        } else {
-            mix(c.bg, c.accent, 52)
-        };
+    }
+    for (p, col) in strokes.into_iter().zip([mix(c.bg, c.accent, 52), c.accent]) {
+        let Some(path) = p.finish() else { continue };
         d.p.stroke_path(
-            &p.finish().unwrap(),
+            &path,
             &paint(col),
             &Stroke {
                 width: 3.7,
@@ -576,6 +634,21 @@ pub fn radial(v: &View, s: &System, k: f32) -> Pixmap {
             d.tr(),
             None,
         );
+    }
+    d.p
+}
+pub fn lyric_strip(v: &View, s: &System, scale: f32) -> Pixmap {
+    let c = style(v, s);
+    let mut d = canvas(217, 34, scale, &c, 0);
+    d.p.fill(color(c.card));
+    d.boxy(0, 0, 217, 34, 13, c.soft);
+    if let Some(i) = v
+        .lines
+        .partition_point(|x| x.0 <= v.pos + v.sync as i64)
+        .checked_sub(1)
+    {
+        d.sweep = Some(line_progress(v.lines, i, v.pos + v.sync as i64, v.len));
+        d.text(6, 17, 205, 15, c.accent, true, true, &v.lines[i].1);
     }
     d.p
 }
@@ -669,26 +742,23 @@ fn media(d: &mut Canvas, c: &Style, v: &View, s: &System) {
             key(d, c, 14, 553, 302, 163, 39, -1, "Open .lrc", false);
         }
     } else {
-        let k = v.lines.partition_point(|x| x.0 <= v.pos) as i32 - 1;
+        let k = v.lines.partition_point(|x| x.0 <= v.pos + v.sync as i64) as i32 - 1;
         for i in -3..=3 {
             if let Some((_, line)) = v.lines.get((k + i) as usize) {
                 let y = 256 + i * 37;
                 if i == 0 {
-                    d.boxy(526, y - 17, 217, 34, 13, c.soft);
-                    if !s.light {
-                        d.sweep = Some(line_progress(v.lines, k as usize, v.pos, v.len));
-                    }
+                    let img = lyric_strip(v, s, d.s);
+                    d.p.draw_pixmap(
+                        (526. * d.s).round() as i32,
+                        (239. * d.s).round() as i32,
+                        img.as_ref(),
+                        &PixmapPaint::default(),
+                        Transform::identity(),
+                        None,
+                    );
+                } else {
+                    d.text(532, y, 205, 13, c.dim, false, true, line);
                 }
-                d.text(
-                    532,
-                    y,
-                    205,
-                    if i == 0 { 15 } else { 13 },
-                    if i == 0 { c.accent } else { c.dim },
-                    i == 0,
-                    true,
-                    line,
-                );
                 d.hit(110 + i, 526, y - 17, 217, 34);
             }
         }
@@ -767,13 +837,17 @@ fn controls(d: &mut Canvas, c: &Style, v: &View, s: &System) {
     key(d, c, 6, 266, 14, 38, 38, 6, "", false);
     key(d, c, 7, 312, 14, 38, 38, 15, "", false);
     for (i, (id, ic, title, detail)) in [
-        (140, 137, "Network", "Wi-Fi & Ethernet"),
+        (140, 137, "Network", s.network.as_str()),
         (141, 138, "Bluetooth", "Devices"),
         (
             142,
             132,
-            if s.light { "Light theme" } else { "Dark theme" },
-            "Bar & panels",
+            "Windows mode",
+            if s.os_light {
+                "Light  ·  Go dark"
+            } else {
+                "Dark  ·  Go light"
+            },
         ),
         (143, 154, "Display", "Windows settings"),
     ]
@@ -831,16 +905,72 @@ fn controls(d: &mut Canvas, c: &Style, v: &View, s: &System) {
             );
         }
     }
-    key(d, c, 148, 16, 349, 162, 52, 139, "Capture", false);
-    key(d, c, 149, 187, 349, 163, 52, 4, "Clipboard", false);
+    key(d, c, 148, 16, 346, 162, 49, 2, "Notifications", false);
+    key(
+        d,
+        c,
+        CLIPS,
+        187,
+        346,
+        163,
+        49,
+        167,
+        "Clipboard",
+        s.clips.enabled,
+    );
+    key(d, c, CUSTOM, 16, 405, 162, 49, 152, "Top bar", false);
+    key(
+        d,
+        c,
+        155,
+        187,
+        405,
+        163,
+        49,
+        if s.light { 161 } else { 132 },
+        if s.light {
+            "Dark Glimmer"
+        } else {
+            "Light Glimmer"
+        },
+        false,
+    );
+    d.text(
+        14,
+        474,
+        338,
+        12,
+        c.dim,
+        false,
+        true,
+        if !s.problem.is_empty() {
+            &s.problem
+        } else if s.clips.enabled {
+            "Clipboard history on   ·   Local session"
+        } else {
+            "Windows mode changes system and app colors"
+        },
+    );
 }
 pub fn panel(v: &View, sys: &System, k: f32) -> (Pixmap, Vec<Hit>) {
     let c = style(v, sys);
-    let (w, h) = extent(v.page);
+    let (w, h) = if v.page == POWER && sys.screen.0 > 0 {
+        sys.screen
+    } else {
+        extent(v.page)
+    };
     let mut d = canvas(w, h, k, &c, v.hover);
+    if v.page == POWER {
+        panels::power(&mut d, &c, v, sys, w, h);
+        return (d.p, d.hits);
+    }
     d.p.data_mut().fill(0);
     d.boxy(0, 0, w, h, 26, c.bg);
-    if v.page == CTRL {
+    if v.page == CUSTOM {
+        panels::custom(&mut d, &c, sys);
+    } else if v.page == CLIPS {
+        panels::clipboard(&mut d, &c, sys);
+    } else if v.page == CTRL {
         controls(&mut d, &c, v, sys)
     } else if v.page == CITY {
         d.text(22, 31, 293, 20, c.fg, true, false, "Weather location");
@@ -868,6 +998,22 @@ pub fn panel(v: &View, sys: &System, k: f32) -> (Pixmap, Vec<Hit>) {
             false,
         );
         key(&mut d, &c, 151, 201, 151, 176, 44, -1, "Save city", true);
+        d.text(
+            22,
+            220,
+            356,
+            14,
+            c.accent,
+            true,
+            true,
+            if !sys.weather_error.is_empty() {
+                &sys.weather_error
+            } else if sys.matched.is_empty() {
+                "Try a city and country code, e.g. Łódź, PL"
+            } else {
+                &sys.matched
+            },
+        );
     } else {
         d.boxy(19, 61, 730, 1, 0, c.soft);
         for (i, (id, ic, label)) in [
@@ -913,7 +1059,7 @@ mod tests {
             ..Default::default()
         };
         let mut sys = System::default();
-        for page in [DASH, MEDIA, PERF, CTRL, CITY] {
+        for page in [DASH, MEDIA, PERF, CTRL, CITY, CUSTOM, CLIPS, POWER] {
             v.page = page;
             for k in [0.75, 1., 1.25, 1.5, 2.] {
                 sys.light = k > 1.;
@@ -964,6 +1110,81 @@ mod tests {
                 }
             }
         }
+    }
+    #[test]
+    fn confirm_is_a_separate_target() {
+        let v = View {
+            page: POWER,
+            date: (2026, 1, 1),
+            now: "18:00",
+            prefs: defaults(),
+            ..Default::default()
+        };
+        let mut s = System::default();
+        let (_, choices) = panel(&v, &s, 1.);
+        assert!(!choices.iter().any(|e| e.0 == 165));
+        for i in 0..5 {
+            let &(_, _, y, _, h) = choices.iter().find(|e| e.0 == 160 + i).unwrap();
+            s.pending = Some(i);
+            let (_, hits) = panel(&v, &s, 1.);
+            assert!(hits.iter().any(|e| e.0 == 165 && e.2 >= y + h));
+            assert!(hits.iter().any(|e| e.0 == 166));
+            assert!(!hits.iter().any(|e| (160..165).contains(&e.0)));
+        }
+    }
+    #[test]
+    fn fast_lyric_layer_matches_panel() {
+        let lines = vec![(0, "First line".into()), (1500, "Next line".into())];
+        let v = View {
+            page: MEDIA,
+            lines: &lines,
+            pos: 1200,
+            sync: 500,
+            len: 3100,
+            prefs: defaults(),
+            ..Default::default()
+        };
+        for k in [0.75, 1., 1.25, 1.5, 2.] {
+            let s = System {
+                light: k > 1.,
+                ..Default::default()
+            };
+            let (full, hits) = panel(&v, &s, k);
+            assert!(hits.iter().any(|e| e.0 == 109));
+            let layer = lyric_strip(&v, &s, k);
+            let x = (526. * k).round() as u32;
+            let y = (239. * k).round() as u32;
+            let rect =
+                IntRect::from_xywh(x as i32, y as i32, layer.width(), layer.height()).unwrap();
+            assert!(full.clone_rect(rect).unwrap().data() == layer.data());
+        }
+    }
+    #[test]
+    fn bar_presets_and_priorities() {
+        let v = View {
+            date: (2026, 1, 1),
+            now: "17:42",
+            prefs: defaults(),
+            ..Default::default()
+        };
+        let mut s = System::default();
+        for preset in [237, 238, 239] {
+            s.layout.change(preset);
+            s.layout.seconds = true;
+            s.layout.twelve = true;
+            for width in [360, 480, 740, 960, 1920, 3840] {
+                let (_, mut hits) = bar(&v, &s, width, 1.);
+                assert!(hits.iter().any(|a| a.0 == POWER));
+                assert!(hits.iter().any(|a| a.0 == CTRL));
+                hits.sort_by_key(|h| h.1);
+                assert!(hits.windows(2).all(|a| a[0].1 + a[0].3 <= a[1].1));
+            }
+        }
+        s.layout.order.swap(0, 8);
+        let (_, hits) = bar(&v, &s, 480, 1.);
+        assert!(hits.iter().any(|a| a.0 == CLIPS));
+        s.layout.change(208);
+        assert!(!bar(&v, &s, 480, 1.).1.iter().any(|a| a.0 == CLIPS));
     }
     #[test]
     fn stream_without_duration_has_no_progress_ring() {

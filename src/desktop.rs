@@ -1,5 +1,5 @@
 use crate::{
-    lookup::{encode, network::fetch},
+    lookup::network::fetch,
     skin::{shell::System, Metrics},
 };
 use std::{mem::*, ptr::null_mut as nil, sync::mpsc::*};
@@ -13,7 +13,7 @@ use windows_sys::Win32::{
     Graphics::Gdi::*,
     Storage::FileSystem::*,
     System::{Power::*, SystemInformation::*},
-    UI::{Input::KeyboardAndMouse::*, Shell::*, WindowsAndMessaging::*},
+    UI::{Shell::*, WindowsAndMessaging::*},
 };
 
 pub const NOTICE: u32 = WM_APP + 10;
@@ -166,28 +166,10 @@ pub fn displays() -> (Sender<Option<u32>>, Receiver<Option<u32>>) {
     });
     (tx, events)
 }
-fn forecast(city: &str) -> Option<(String, String)> {
-    let json = |url: &str| serde_json::from_str::<serde_json::Value>(&fetch(url).ok()?).ok();
-    let geo = json(&format!(
-        "https://geocoding-api.open-meteo.com/v1/search?name={}&count=1",
-        encode(city)
-    ))?;
-    let place = &geo["results"][0];
-    let (lat, lon) = (place["latitude"].as_f64()?, place["longitude"].as_f64()?);
-    let response=json(&format!("https://api.open-meteo.com/v1/forecast?latitude={lat}&longitude={lon}&current=temperature_2m,weather_code"))?;
-    let now = &response["current"];
-    let temp = now["temperature_2m"].as_f64()?;
-    Some((
-        format!("{temp:.0}°C"),
-        if now["weather_code"].as_i64()? <= 1 {
-            "Clear"
-        } else {
-            "Cloudy"
-        }
-        .into(),
-    ))
-}
-pub fn weather() -> (Sender<String>, Receiver<(String, Option<(String, String)>)>) {
+pub fn weather() -> (
+    Sender<String>,
+    Receiver<(String, crate::features::Forecast)>,
+) {
     let (tx, rx) = channel::<String>();
     let (send, events) = channel();
     std::thread::spawn(move || unsafe {
@@ -195,7 +177,7 @@ pub fn weather() -> (Sender<String>, Receiver<(String, Option<(String, String)>)
         let _ = RoInitialize(RO_INIT_MULTITHREADED);
         while let Ok(city) = rx.recv() {
             let city = rx.try_iter().last().unwrap_or(city);
-            let answer = forecast(&city);
+            let answer = crate::features::forecast(&city, |url| fetch(url).ok());
             if send.send((city, answer)).is_err() {
                 break;
             }
@@ -204,26 +186,28 @@ pub fn weather() -> (Sender<String>, Receiver<(String, Option<(String, String)>)
     (tx, events)
 }
 pub unsafe fn shortcut(id: i32) {
-    if id == 149 {
-        let mut keys = [zeroed::<INPUT>(); 4];
-        for (i, vk) in [VK_LWIN, 0x56, 0x56, VK_LWIN].into_iter().enumerate() {
-            keys[i].r#type = INPUT_KEYBOARD;
-            keys[i].Anonymous.ki.wVk = vk;
-            if i >= 2 {
-                keys[i].Anonymous.ki.dwFlags = KEYEVENTF_KEYUP;
-            }
-        }
-        SendInput(4, keys.as_ptr(), size_of::<INPUT>() as i32);
-        return;
-    }
     let uri = match id {
         140 => "ms-settings:network",
         141 => "ms-settings:bluetooth",
         143 => "ms-settings:display",
         147 => "ms-settings:sound",
-        148 => "ms-screenclip:",
+        148 => "ms-settings:notifications",
         _ => return,
     };
     let wide: Vec<u16> = uri.encode_utf16().chain([0]).collect();
     ShellExecuteW(nil(), nil(), wide.as_ptr(), nil(), nil(), SW_SHOWNORMAL);
+}
+pub fn networks() -> Receiver<String> {
+    let (tx, rx) = channel();
+    std::thread::spawn(move || unsafe {
+        use windows::Win32::System::WinRT::*;
+        let init = RoInitialize(RO_INIT_MULTITHREADED);
+        while tx.send(crate::actions::network()).is_ok() {
+            std::thread::sleep(std::time::Duration::from_secs(8));
+        }
+        if init.is_ok() {
+            RoUninitialize();
+        }
+    });
+    rx
 }

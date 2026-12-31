@@ -14,6 +14,7 @@ type Manager = GlobalSystemMediaTransportControlsSessionManager;
 type Session = GlobalSystemMediaTransportControlsSession;
 #[derive(Default)]
 pub struct Song {
+    pub sampled: Option<std::time::Instant>,
     pub title: String,
     pub album: String,
     pub artist: String,
@@ -46,6 +47,7 @@ pub fn start() -> (Sender<Command>, Receiver<Event>) {
         let mut manager = None;
         let mut prefer = true;
         let mut listen = false;
+        let mut last_alert = None::<std::time::Instant>;
         let mut cache = (String::new(), Arc::new(vec![]));
         loop {
             if manager.is_none() {
@@ -60,13 +62,14 @@ pub fn start() -> (Sender<Command>, Receiver<Event>) {
             if send.send(Event::Music(song)).is_err() {
                 break;
             }
-            if listen {
+            if listen && last_alert.is_none_or(|t| t.elapsed() >= Duration::from_millis(900)) {
+                last_alert = Some(std::time::Instant::now());
                 let _ = send.send(alerts().map(Event::Alerts).unwrap_or(Event::Disabled));
             }
             match rx.recv_timeout(Duration::from_millis(if idle && !listen {
                 1800
             } else {
-                950
+                600
             })) {
                 Ok(Command::Prefer(p)) => prefer = p,
                 Ok(Command::Listen(p)) => listen = p,
@@ -153,6 +156,7 @@ fn read(s: &Session, cache: &mut (String, Arc<Vec<u8>>)) -> Result<Song> {
             }
         }
     }
+    song.sampled = Some(std::time::Instant::now());
     Ok(song)
 }
 fn alerts() -> Result<Vec<(i64, String, String)>> {

@@ -1,8 +1,11 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 #[cfg(windows)]
+mod actions;
+#[cfg(windows)]
 mod bridge;
 #[cfg(windows)]
 mod desktop;
+mod features;
 mod lookup;
 #[cfg(windows)]
 mod meter;

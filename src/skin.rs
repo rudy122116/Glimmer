@@ -13,6 +13,7 @@ const ACC: [u32; 5] = [0xc8b6ff, 0x93e2cd, 0xffb7cd, 0x9acfff, 0xffcd95];
 pub type Hit = (i32, i32, i32, i32, i32);
 #[derive(Default)]
 pub struct View<'a> {
+    pub sync: i32,
     pub page: i32,
     pub hover: i32,
     pub prefs: [u8; 16],
@@ -119,6 +120,10 @@ fn round(x: i32, y: i32, w: i32, h: i32, r: i32) -> Path {
     p.close();
     p.finish().unwrap()
 }
+fn fonts() -> [FontRef<'static>; 2] {
+    thread_local! {static FONTS:[FontRef<'static>;2]=[font(520.),font(720.)];}
+    FONTS.with(Clone::clone)
+}
 fn font(weight: f32) -> FontRef<'static> {
     let mut f = FontRef::try_from_slice(include_bytes!("../assets/Manrope.ttf")).unwrap();
     f.set_variation(b"wght", weight);
@@ -206,8 +211,15 @@ impl Canvas {
                                 0xffffff,
                                 ((1. - delta.abs()).clamp(0., 1.) * 100.) as u32,
                             );
-                            let col =
-                                mix(0xbab9cc, tint, ((delta + 0.38).clamp(0., 1.) * 100.) as u32);
+                            let col = if accent == 0x794f50 {
+                                mix(
+                                    0x826967,
+                                    0x331214,
+                                    ((delta + 0.38).clamp(0., 1.) * 100.) as u32,
+                                )
+                            } else {
+                                mix(0xbab9cc, tint, ((delta + 0.38).clamp(0., 1.) * 100.) as u32)
+                            };
                             [(col >> 16) as u8, (col >> 8) as u8, col as u8]
                         } else {
                             rgb
@@ -223,6 +235,13 @@ impl Canvas {
     }
     fn icon(&mut self, id: i32, cx: i32, cy: i32, n: i32, c: u32) {
         let path=match id{
+160=>"M6 10V7a6 6 0 0 1 12 0V10 M4 10H20V22H4Z M12 14V17",
+161=>"M20.9 14A9 9 0 0 1 10 3A9.2 9.2 0 1 0 20.9 14Z",
+162=>"M10 4H4V20H10 M9 12H22 M17 7L22 12L17 17",
+163=>"M20 10A8.5 8.5 0 1 0 19 17 M20 4V10H14",
+164=>"M12 2V12 M6 6A9 9 0 1 0 18 6",
+167=>"M8 5H5V22H19V5H16 M8 3H16V7H8Z M9 12H15 M9 16H13",
+168=>"M6 14L12 8L18 14",169=>"M6 10L12 16L18 10",
 130=>"M3 9H7L12 5V19L7 15H3Z M16 9Q19 12 16 15 M19 6Q25 12 19 18",
 134=>"M3 9H7L12 5V19L7 15H3Z M16 9L22 15 M16 15L22 9",
 131=>"M6 19A5 5 0 0 1 5 9A7 7 0 0 1 18 10A4.5 4.5 0 0 1 18 19Z",
@@ -521,7 +540,7 @@ pub fn active_layer(
         sweep: None,
         p: Pixmap::new((w as f32 * s).round() as u32, (h as f32 * s).round() as u32)?,
         s,
-        fonts: [font(520.), font(720.)],
+        fonts: fonts(),
         a,
         hover: 0,
         hits: vec![],
@@ -559,7 +578,16 @@ pub fn active_layer(
 }
 fn draw_active(d: &mut Canvas, v: &View, k: i32, panel: u32) {
     let (x, y, _, _) = active_bounds(v.page);
-    if let Some(img) = active_layer(v.page, v.lines, k, v.pos, v.len, d.s, d.a, panel) {
+    if let Some(img) = active_layer(
+        v.page,
+        v.lines,
+        k,
+        v.pos + v.sync as i64,
+        v.len,
+        d.s,
+        d.a,
+        panel,
+    ) {
         d.p.draw_pixmap(
             (x as f32 * d.s).round() as i32,
             (y as f32 * d.s).round() as i32,
@@ -600,7 +628,7 @@ pub fn render(v: &View, s: f32) -> (Pixmap, Vec<Hit>) {
         sweep: None,
         p: Pixmap::new((w as f32 * s).round() as u32, (h as f32 * s).round() as u32).unwrap(),
         s,
-        fonts: [font(520.), font(720.)],
+        fonts: fonts(),
         a,
         hover: v.hover,
         hits: vec![],
@@ -802,7 +830,7 @@ pub fn render(v: &View, s: f32) -> (Pixmap, Vec<Hit>) {
                     d.btn(14, 388, 266, 84, 38, ".lrc file", -1, false);
                 }
             } else {
-                let k = v.lines.partition_point(|x| x.0 <= v.pos) as i32 - 1;
+                let k = v.lines.partition_point(|x| x.0 <= v.pos + v.sync as i64) as i32 - 1;
                 draw_active(&mut d, v, k, panel);
                 for i in -1..=1 {
                     if let Some((_, line)) = v.lines.get((k + i) as usize) {
@@ -829,7 +857,7 @@ pub fn render(v: &View, s: f32) -> (Pixmap, Vec<Hit>) {
             d.text(25, 84, 334, 18, INK, true, false, v.title);
             d.btn(1, 370, 66, 108, 36, "Player", -1, false);
             d.boxy(16, 111, 472, 214, 24, panel);
-            let k = v.lines.partition_point(|x| x.0 <= v.pos) as i32 - 1;
+            let k = v.lines.partition_point(|x| x.0 <= v.pos + v.sync as i64) as i32 - 1;
             draw_active(&mut d, v, k, panel);
             for i in -2..=2 {
                 let Some((ms, line)) = v.lines.get((k + i) as usize) else {
@@ -1358,18 +1386,32 @@ fn sheets() {
         v.prefs = defaults();
         v.prefs[1] = 6;
         v.prefs[8] = 6;
-        let mut shell_sheet = Pixmap::new(1560, 1004).unwrap();
+        sys.network = "Studio Wi-Fi".into();
+        sys.layout.change(239);
+        sys.second = 27;
+        sys.screen = (960, 700);
+        sys.clips.enabled = true;
+        for t in [
+            "Plan the weekend trip",
+            "Glimmer • top bar",
+            "https://www.rust-lang.org",
+            "Bring the camera",
+            "Meet at the station at 18:30",
+        ] {
+            sys.clips.push(t.into());
+        }
+        let mut shell_sheet = Pixmap::new(1560, 1084).unwrap();
         shell_sheet.fill(color(0x2a3644));
         for (page, x, y) in [
-            (25, 8, 68),
-            (26, 784, 68),
-            (27, 8, 534),
-            (28, 784, 534),
-            (28, 1178, 534),
+            (shell::CUSTOM, 8, 66),
+            (26, 784, 66),
+            (28, 8, 576),
+            (shell::CLIPS, 387, 576),
+            (shell::POWER, 883, 576),
         ] {
             v.page = page;
-            sys.light = page == 27 || x == 1178;
-            let (img, _) = shell::panel(&v, &sys, 1.);
+            sys.light = page == shell::CLIPS;
+            let (img, _) = shell::panel(&v, &sys, if page == shell::POWER { 0.696 } else { 1. });
             shell_sheet.draw_pixmap(
                 x,
                 y,
@@ -1390,18 +1432,30 @@ fn sheets() {
             Transform::identity(),
             None,
         );
-        shell_sheet.save_png("Glimmer-0.5.png").unwrap();
+        shell_sheet.save_png("Glimmer-0.6.png").unwrap();
         if std::env::var_os("GLIMMER_MOTION").is_some() {
             let folder = std::env::var("GLIMMER_MOTION").unwrap();
             std::fs::create_dir_all(&folder).unwrap();
-            for i in 0..660 {
-                v.page = match i {
-                    0..=139 => shell::DASH,
-                    140..=399 => shell::MEDIA,
-                    400..=519 => shell::PERF,
-                    _ => shell::CTRL,
+            sys.screen = (1152, 648);
+            for i in 0..840 {
+                let (page, start) = match i {
+                    0..=139 => (shell::CUSTOM, 0),
+                    140..=379 => (shell::MEDIA, 140),
+                    380..=489 => (shell::DASH, 380),
+                    490..=599 => (shell::CTRL, 490),
+                    600..=709 => (shell::CLIPS, 600),
+                    _ => (shell::POWER, 710),
                 };
-                sys.light = (400..590).contains(&i);
+                v.page = page;
+                sys.second = 27 + (i / 60) as u16;
+                sys.light = (600..710).contains(&i);
+                v.hover = match i {
+                    50..=114 => 208,
+                    518..=580 => shell::CLIPS,
+                    652..=688 => 182,
+                    752..=797 => 161,
+                    _ => 0,
+                };
                 let time = i as f32 / 60.;
                 v.pos = 74800 + (i * 1000 / 60) as i64;
                 v.phase = time * 4.4;
@@ -1410,17 +1464,15 @@ fn sheets() {
                 frame.fill(color(if sys.light { 0xdbcdc4 } else { 0x283644 }));
                 let (bar, _) = shell::bar(&v, &sys, 1152, 1.25);
                 let (img, _) = shell::panel(&v, &sys, 1.25);
-                let x = if v.page == shell::CTRL {
+                let x = if matches!(v.page, shell::CTRL | shell::CLIPS) {
                     1440 - img.width() as i32 - 14
                 } else {
                     (1440 - img.width() as i32) / 2
                 };
-                let start = match v.page {
-                    25 => 0,
-                    26 => 140,
-                    27 => 400,
-                    _ => 520,
-                };
+                if v.page == shell::POWER {
+                    img.save_png(format!("{folder}/{i:03}.png")).unwrap();
+                    continue;
+                }
                 let up = (1. - (i - start) as f32 / 12.).clamp(0., 1.).powi(3);
                 frame.draw_pixmap(
                     x,
@@ -1449,7 +1501,7 @@ fn sheets() {
                 sweep: None,
                 p: Pixmap::new(n, n).unwrap(),
                 s: n as f32 / 64.,
-                fonts: [font(520.), font(720.)],
+                fonts: fonts(),
                 a: ACC[0],
                 hover: 0,
                 hits: vec![],
