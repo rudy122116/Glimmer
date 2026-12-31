@@ -1,12 +1,12 @@
-# Glimmer Desktop 0.7
+# Glimmer Desktop 0.8
 
 A Rust desktop shell for Windows x64, with a top bar, tiled windows, wallpaper accents, an app dock and Spotlight. Windows Explorer continues to run. The bar and window layouts target the primary display.
 
-![Glimmer profile chooser](Glimmer-Setup.png)
+![Glimmer profile chooser](Glimmer-08-Setup.png)
 
 ## Install
 
-Close any previous Glimmer instance. Run **Glimmer-Setup-0.7.0-x64.exe**, pick a profile, optionally enable frosted glass, and click **Install and launch**. Keyboard controls are 1–3 to pick a profile, Space for glass, Enter to install and Escape to cancel. The executable is unsigned.
+Close any previous Glimmer instance. Run **Glimmer-Setup-0.8.0-x64.exe**, pick a profile, optionally enable frosted glass, and click **Install Glimmer** or **Update Glimmer**. Keyboard controls are 1–3 to pick a profile, Space for glass, Enter to install and Escape to cancel. The executable is unsigned.
 
 | Profile | Included |
 | --- | --- |
@@ -14,13 +14,15 @@ Close any previous Glimmer instance. Run **Glimmer-Setup-0.7.0-x64.exe**, pick a
 | 2 · Tiling desktop | Profile 1 plus automatic window tiling and wallpaper-based accents |
 | 3 · Full desktop | Profile 2 plus the dock, Spotlight and primary taskbar hiding |
 
-The installer copies Glimmer to %LOCALAPPDATA%\Glimmer\Desktop and adds a Start menu shortcut and a Windows uninstall entry for the current user. It opens the app after installation. No automatic startup entry is added. Reinstalling sets the selected desktop profile and returns to bar mode. Other saved bar settings, notes and lyrics stay in place.
+The installer copies Glimmer to %LOCALAPPDATA%\Glimmer\Desktop and adds a Start menu shortcut and a Windows uninstall entry for the current user. Select **Launch Glimmer** from the completion screen or choose Close to launch later. No automatic startup entry is added. An update loads your existing desktop profile. Selecting the same profile keeps its customizations. Other saved bar settings, notes and lyrics stay in place.
 
 ## Desktop settings
 
-Right-click the bar or press **Ctrl + Alt + G**. Choose **Profiles** to switch modes without reinstalling. The **General** and **Window tiling** pages control inner and outer gaps, the Master split, Grid and Columns. The **Motion** page provides animation, efficiency and visualizer controls.
+Right-click the bar or press **Ctrl + Alt + G**. Choose **Profiles** to switch modes without reinstalling. **General** includes bar sizing, widgets, profile access and animation controls. **Window tiling** controls inner and outer gaps, the Master split, Grid and Columns. The **Motion** page provides animation, efficiency and visualizer controls.
 
-![Glimmer settings](Glimmer-Settings.png)
+Settings stays open when focus changes. Appearance includes eight direct palette choices. Choosing one disables wallpaper overrides. Preferences includes media priority, notification access, lyrics and sound controls. The Animations switch controls a 180 ms opening fade and dock hover transitions.
+
+![Glimmer appearance settings](Glimmer-08-Appearance.png)
 
 | Shortcut | Action |
 | --- | --- |
@@ -41,9 +43,9 @@ Glimmer samples the desktop wallpaper locally and uses its most common color gro
 
 ### Dock and Spotlight
 
-The dock opens Spotlight, Explorer, Media, Notes and Settings, plus up to seven running windows. It uses window class icons with a text fallback. Spotlight searches open windows, Glimmer actions and .lnk shortcuts in the user and shared Start menus. Type to filter, move with arrow keys and press Enter to launch. The shortcut list is built locally when Spotlight starts.
+The dock opens Spotlight, Explorer, Media, Notes and Settings, plus seven running windows per page. Use the arrows to see more. Hover for names, click to focus or restore, and click the active window to minimize. It uses window class icons with a text fallback. Spotlight searches open windows, Glimmer actions and .lnk shortcuts in the user and shared Start menus. Type to filter, move with arrow keys and press Enter to launch. The shortcut list is built locally when Spotlight starts.
 
-![Spotlight and dock using illustrative data](Glimmer-Desktop.png)
+![Spotlight and dock using illustrative data](Glimmer-08-Desktop.png)
 
 ### Restore the taskbar or uninstall
 
@@ -86,7 +88,7 @@ Click Weather, enter a city or a city with a country code such as **Łódź, PL*
 
 - Click the grid and choose Minimal, Balanced or Full. Toggle each widget and use its arrows to change priority. Slot 1 is closest to the right-side controls. Lower priority items collapse to icons or disappear when space runs out. Battery appears on supported hardware.
 - Toggle the date, seconds, 12-hour time, track title and artwork, playback buttons, pill backgrounds and compact spacing. The layout is saved in layout.bin. Presets retain your lyric offset.
-- Settings → Appearance → Palette and accents switches between Top bar and Island. Pick Moon, OLED, Lagoon, Rose, Moss, Ember, Glacier or Plum. Pitch black uses a #000000 base. Choose a fixed accent, Cover to sample artwork, or Theme for the palette default.
+- Settings → Appearance → Accent and island switches between Top bar and Island. Pick Moon, OLED, Lagoon, Rose, Moss, Ember, Glacier or Plum. Pitch black uses a #000000 base. Choose a fixed accent, Cover to sample artwork, or Theme for the palette default.
 - Size changes the bar height and media area width, or the compact island dimensions in Island mode. Panel width and height adjust the classic tools. The new shell panels fit the primary screen automatically.
 - Preferences controls Spotify priority, always-on-top, banners, timer sound, Auto lyrics and notification access.
 
@@ -127,7 +129,7 @@ With Rust 1.89 or later, MSVC build tools and Windows SDK installed, use a Visua
     cargo build --release --locked
     copy target\release\glimmer.exe glimmer.exe
     cargo build --release --locked --features installer
-    copy target\release\glimmer.exe Glimmer-Setup-0.7.0-x64.exe
+    copy target\release\glimmer.exe Glimmer-Setup-0.8.0-x64.exe
 
 The default build runs as a portable app. The installer feature adds self-installation when run outside the installed location. The previews use the Rust renderer and simulated data. To regenerate them set GLIMMER_DESKTOP_PREVIEW=1 and run the tests. The PNGs are written to the parent folder.
 

@@ -100,21 +100,40 @@ impl Config {
         };
         match id {
             320..=322 => {
+                if self.profile as i32 == id - 319 {
+                    return;
+                }
                 let mut c = Self::profile((id - 319) as u8);
+                c.pad = self.pad;
+                c.gap = self.gap;
+                c.layout = self.layout;
+                c.split = self.split;
+                c.size = self.size;
+                c.clocks = self.clocks;
                 c.glass = self.glass;
                 c.motion = self.motion;
                 c.low = self.low;
                 *self = c;
             }
             330 if self.profile >= 2 => self.tile ^= true,
-            331 => self.wallpaper ^= true,
+            331 => {
+                self.wallpaper ^= true;
+                if !self.wallpaper {
+                    self.frames = false;
+                }
+            }
             332 => self.glass ^= true,
             333 => self.motion ^= true,
             334 => self.low ^= true,
             335 if self.profile == 3 => self.hide ^= true,
             336 if self.profile == 3 => self.dock ^= true,
             337 if self.profile == 3 => self.spot ^= true,
-            338 => self.frames ^= true,
+            338 => {
+                self.frames ^= true;
+                if self.frames {
+                    self.wallpaper = true;
+                }
+            }
             339 => self.clocks ^= true,
             340 | 341 => self.gap = bump(self.gap, 0, 40, 2),
             342 | 343 => self.pad = bump(self.pad, 0, 60, 2),
@@ -270,4 +289,32 @@ fn search_actions_keep_their_targets() {
     assert!(matches!(&entries[ids[0]].1,Target::Window(t) if *t==45));
     assert!(matches!(&entries[ids[1]].1,Target::File(path) if path.ends_with("Editor.lnk")));
     assert!(matches!(&entries[ids[2]].1,Target::Action(t) if *t==4));
+}
+
+pub fn ease(ms: f32) -> f32 {
+    let t = (ms / 180.).clamp(0., 1.);
+    t * t * (3. - 2. * t)
+}
+#[test]
+fn motion_endpoints() {
+    assert_eq!(ease(0.), 0.);
+    assert_eq!(ease(200.), 1.);
+    for t in 0..180 {
+        assert!(ease(t as f32) <= ease((t + 1) as f32));
+    }
+}
+#[test]
+fn reselect_preserves_edits() {
+    let mut c = Config::profile(3);
+    for id in [341, 348, 346, 336, 332] {
+        c.change(id);
+    }
+    let copy = c;
+    c.change(322);
+    assert_eq!(copy, c);
+    c.change(320);
+    assert!(!c.dock);
+    c.change(322);
+    assert_eq!(c.gap, copy.gap);
+    assert_eq!(c.size, copy.size);
 }

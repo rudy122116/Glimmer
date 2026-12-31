@@ -68,6 +68,7 @@ fn key(s: &Song) -> String {
 struct App {
     manager: wm::Manager,
     shelf: HWND,
+    tip: HWND,
     shelf_hover: i32,
     shelf_hits: Vec<skin::Hit>,
     shelf_scale: f32,
@@ -124,7 +125,9 @@ struct App {
     month: i32,
     note: String,
 
-    reveal: Option<(Instant, i32)>,
+    reveal: Option<Instant>,
+    lift_time: Instant,
+    pressed: Option<isize>,
     frame: i32,
     meter: crate::meter::Meter,
     wave_color: u32,
@@ -181,7 +184,49 @@ impl App {
             .min(available as f32 / h as f32)
             .max(0.35)
     }
+    unsafe fn label(&mut self) {
+        if self.tip.is_null() {
+            return;
+        }
+        let k = self.shelf_scale;
+        let Some(&(_, x, _, width, _)) = self.shelf_hits.iter().find(|e| e.0 == self.shelf_hover)
+        else {
+            ShowWindow(self.tip, SW_HIDE);
+            return;
+        };
+        let img = studio::tooltip(
+            &self.system,
+            &View {
+                prefs: self.prefs,
+                ..Default::default()
+            },
+            self.shelf_hover,
+            k,
+        );
+        let (w, h) = (img.width() as i32, img.height() as i32);
+        let mut rc = zeroed();
+        GetWindowRect(self.shelf, &mut rc);
+        let l = (rc.left + ((x + width / 2) as f32 * k) as i32 - w / 2)
+            .max(0)
+            .min(GetSystemMetrics(SM_CXSCREEN) - w);
+        SetWindowRgn(self.tip, CreateRoundRectRgn(0, 0, w + 1, h + 1, h, h), 0);
+        SetWindowPos(
+            self.tip,
+            HWND_TOPMOST,
+            l,
+            rc.top - h - self.px(7),
+            w,
+            h,
+            SWP_NOACTIVATE | SWP_SHOWWINDOW,
+        );
+        InvalidateRect(self.tip, nil(), 0);
+    }
     unsafe fn position_shelf(&mut self) {
+        if !self.tip.is_null() {
+            ShowWindow(self.tip, SW_HIDE);
+        }
+        self.shelf_hover = 0;
+        self.system.lift = [0.; 12];
         let c = self.system.config;
         let show = c.dock && !self.shelf.is_null();
         if !show {
@@ -229,7 +274,15 @@ impl App {
             .manager
             .sync(&mut self.system, self.dpi, self.dock.rc.bottom);
         if changed || force {
-            self.position_shelf();
+            if force
+                || self.shelf_hits.len()
+                    != 5 + self.system.windows.len().min(7)
+                        + if self.system.windows.len() > 7 { 2 } else { 0 }
+            {
+                self.position_shelf();
+            } else if self.system.config.dock && !self.shelf.is_null() {
+                InvalidateRect(self.shelf, nil(), 0);
+            }
         } else if self.system.config.dock
             && self.system.config.hide
             && !self.shelf.is_null()
@@ -238,7 +291,9 @@ impl App {
             self.manager.taskbar(self.h, true);
         }
         if changed && self.page == SPOT {
+            let prev = self.system.selected;
             self.manager.results(&mut self.system);
+            self.system.selected = prev.min(self.system.results.len().saturating_sub(1));
             InvalidateRect(self.h, nil(), 0);
         }
     }
@@ -270,13 +325,25 @@ impl App {
         Self::blit(dc, img, 0, 0);
         let k = self.shelf_scale;
         let stride = self.system.config.size as i32 + 6;
-        for (i, &icon) in self.system.icons.iter().take(7).enumerate() {
+        for (i, &icon) in self
+            .system
+            .icons
+            .iter()
+            .skip(self.system.first)
+            .take(7)
+            .enumerate()
+        {
             if icon == 0 {
                 continue;
             }
-            let n = (self.system.config.size as f32 * 0.68 * k).round() as i32;
-            let x = (17 + (5 + i as i32) * stride + stride / 2) as f32 * k;
-            let y = (self.system.config.size as f32 + 20.) * k / 2.;
+            let lift = self.system.lift[5 + i];
+            let n = (self.system.config.size as f32 * (0.68 + 0.09 * lift) * k).round() as i32;
+            let x = (17
+                + if self.system.windows.len() > 7 { 32 } else { 0 }
+                + (5 + i as i32) * stride
+                + stride / 2) as f32
+                * k;
+            let y = (self.system.config.size as f32 + 20.) * k / 2. - 5. * lift * k;
             DrawIconEx(
                 dc,
                 x.round() as i32 - n / 2,
@@ -306,6 +373,71 @@ impl App {
 
         skin::size(self.page, self.banner.is_some(), &self.prefs)
     }
+    unsafe fn finish_fade(&mut self) {
+        if self.reveal.take().is_some() {
+            KillTimer(self.h, 2);
+            SetLayeredWindowAttributes(self.h, 0, 255, LWA_ALPHA);
+            SetWindowLongW(
+                self.h,
+                GWL_EXSTYLE,
+                GetWindowLongW(self.h, GWL_EXSTYLE) & !(WS_EX_LAYERED as i32),
+            );
+            InvalidateRect(self.h, nil(), 0);
+        }
+    }
+    unsafe fn fade(&mut self) {
+        if let Some(start) = self.reveal {
+            let v = config::ease(start.elapsed().as_secs_f32() * 1000.);
+            if v >= 1. {
+                self.finish_fade();
+            } else {
+                SetLayeredWindowAttributes(self.h, 0, 10 + (245. * v) as u8, LWA_ALPHA);
+            }
+        }
+    }
+    unsafe fn lift(&mut self) {
+        let dt = self.lift_time.elapsed().as_secs_f32();
+        self.lift_time = Instant::now();
+        let factor = if self.system.config.motion {
+            1. - (-dt / 0.055).exp()
+        } else {
+            1.
+        };
+        let mut settled = true;
+        for (i, n) in self.system.lift.iter_mut().enumerate() {
+            let id = if i < 5 {
+                [
+                    if self.system.config.spot { SPOT } else { DASH },
+                    450,
+                    MEDIA,
+                    4,
+                    SETTINGS,
+                ][i]
+            } else {
+                415 + i as i32
+            };
+            let goal = if id == self.shelf_hover { 1. } else { 0. };
+            *n += (goal - *n) * factor;
+            if (*n - goal).abs() < 0.015 {
+                *n = goal;
+            } else {
+                settled = false;
+            }
+        }
+        if settled {
+            KillTimer(self.shelf, 6);
+        }
+        InvalidateRect(self.shelf, nil(), 0);
+    }
+    unsafe fn animate_dock(&mut self) {
+        self.lift_time = Instant::now();
+        SetTimer(
+            self.shelf,
+            6,
+            if self.system.config.low { 32 } else { 15 },
+            None,
+        );
+    }
     unsafe fn clip(&mut self) {
         let (w, h) = self.size();
         let (x, y) = self.dimensions(w, h);
@@ -314,21 +446,7 @@ impl App {
         } else {
             self.px(if self.page == 0 { h } else { 60 })
         };
-        let mut inset = 0;
-        let mut bottom = y;
-        if let Some((start, from)) = self.reveal {
-            let t = (1.0 - start.elapsed().as_secs_f32() / 0.18)
-                .max(0.0)
-                .powi(3);
-            inset = ((x - from).max(0) as f32 * t / 2.) as i32;
-            bottom -= ((y - self.px(50)) as f32 * t) as i32;
-            if t == 0.0 {
-                self.reveal = None;
-            }
-        }
-        if self.reveal.is_none() {
-            KillTimer(self.h, 2);
-        }
+        let (inset, bottom) = (0, y);
         let region = CreateRoundRectRgn(
             inset,
             if self.prefs[0] == 1 && !self.wide() {
@@ -366,7 +484,7 @@ impl App {
         if self.page == POWER {
             self.hits.clear();
             self.hover = 0;
-            self.reveal = None;
+            self.finish_fade();
             KillTimer(self.h, 2);
             ShowWindow(self.edit, SW_HIDE);
             ShowWindow(self.city_edit, SW_HIDE);
@@ -390,7 +508,7 @@ impl App {
             KillTimer(self.h, 3);
             KillTimer(self.h, 4);
             self.timed = false;
-            self.reveal = None;
+            self.finish_fade();
             self.activated = false;
             ShowWindow(self.h, SW_HIDE);
             return;
@@ -410,16 +528,25 @@ impl App {
             (&mut animate as *mut i32).cast(),
             0,
         );
-        self.reveal = if self.system.config.motion
+        if self.system.config.motion
             && animate != 0
             && self.page != 0
-            && old.bottom - old.top < self.px(100)
+            && (IsWindowVisible(self.h) == 0 || old.bottom - old.top < self.px(100))
         {
-            SetTimer(self.h, 2, 15, None);
-            Some((Instant::now(), old.right - old.left))
-        } else {
-            None
-        };
+            self.reveal = Some(Instant::now());
+            SetWindowLongW(
+                self.h,
+                GWL_EXSTYLE,
+                GetWindowLongW(self.h, GWL_EXSTYLE) | WS_EX_LAYERED as i32,
+            );
+            SetLayeredWindowAttributes(self.h, 0, 10, LWA_ALPHA);
+            SetTimer(
+                self.h,
+                2,
+                if self.system.config.low { 25 } else { 15 },
+                None,
+            );
+        }
         self.clip();
         let left = if matches!(self.page, CTRL | CLIPS) {
             GetSystemMetrics(SM_CXSCREEN) - x - self.px(10)
@@ -531,7 +658,7 @@ impl App {
         let size = self.size();
         let mut changed = false;
         self.frame = (self.frame + 1) % 1200;
-        if self.page != 0 && self.bar() && IsWindowEnabled(self.h) != 0 {
+        if self.page != 0 && self.page != SETTINGS && self.bar() && IsWindowEnabled(self.h) != 0 {
             let fg = GetForegroundWindow();
             if fg == self.h {
                 self.activated = true
@@ -815,11 +942,15 @@ impl App {
                 }
             }
             310..=318 => {
+                self.system.notice.clear();
+                self.status.clear();
                 self.system.section = (id - 310) as usize;
                 self.page = SETTINGS;
             }
             320..=349 => {
                 if id == 349 {
+                    self.system.notice = "Layout reapplied".into();
+                    InvalidateRect(self.h, nil(), 0);
                     self.manager.force = true;
                     self.sync_shell(true);
                     return;
@@ -841,7 +972,14 @@ impl App {
                         self.timed = false;
                         self.meter.toggle(false);
                     }
-                    self.apply_desktop();
+                    if matches!(id,320..=322|330|331|332|335..=338) {
+                        self.apply_desktop();
+                    } else if matches!(id, 340..=348) {
+                        self.sync_shell(matches!(id, 346 | 347));
+                    }
+                    if !self.system.config.motion {
+                        self.finish_fade();
+                    }
                 }
             }
             400..=406 if self.page == SPOT => {
@@ -863,10 +1001,41 @@ impl App {
                 return;
             }
             420..=426 => {
-                if let Some(&h) = self.manager.windows.get((id - 420) as usize) {
+                if let Some(&h) = self
+                    .manager
+                    .windows
+                    .get(self.system.first + (id - 420) as usize)
+                {
+                    if self.pressed.take() != Some(h) {
+                        return;
+                    }
+                    if GetForegroundWindow() == h as HWND {
+                        ShowWindowAsync(h as HWND, SW_MINIMIZE);
+                        return;
+                    }
                     self.action(7, 0);
                     wm::open(Target::Window(h));
                 }
+                return;
+            }
+            428 | 429 => {
+                if !self.tip.is_null() {
+                    ShowWindow(self.tip, SW_HIDE);
+                }
+                let end = self.system.windows.len().saturating_sub(7);
+                let pos = self.system.first;
+                self.system.first = if id == 428 {
+                    if pos == 0 {
+                        end
+                    } else {
+                        pos.saturating_sub(7)
+                    }
+                } else if pos == end {
+                    0
+                } else {
+                    (pos + 7).min(end)
+                };
+                InvalidateRect(self.shelf, nil(), 0);
                 return;
             }
             450 => {
@@ -1140,9 +1309,33 @@ impl App {
         if monitoring(old_page) != monitoring(self.page) {
             let _ = self.monitor.send(monitoring(self.page));
         }
+        if matches!(id,70..=76|80..=88) && self.system.config.wallpaper {
+            self.system.config.wallpaper = false;
+            self.system.config.frames = false;
+            let _ = fs::write(data("desktop.bin"), self.system.config.bytes());
+            self.apply_desktop();
+        }
+        if self.page == SETTINGS && old_page == SETTINGS && matches!(id,20|62|65..=67|80..=93|155) {
+            self.save();
+            self.system.light = self.prefs[4] == 1;
+            if matches!(id, 62 | 92 | 93) {
+                self.arrange();
+            }
+            if matches!(id, 80..=88 | 155) {
+                self.apply_glass();
+            }
+            InvalidateRect(self.h, nil(), 0);
+            InvalidateRect(self.dock.hwnd, nil(), 0);
+            if !self.shelf.is_null() {
+                InvalidateRect(self.shelf, nil(), 0);
+            }
+            return;
+        }
         if old_page == self.page && matches!(id,160..=166|170..=189|200..=242|310..=349) {
-            self.hits.clear();
-            self.hover = 0;
+            if matches!(id,310..=322|160..=166) {
+                self.hits.clear();
+                self.hover = 0;
+            }
             InvalidateRect(self.h, nil(), 0);
             InvalidateRect(self.dock.hwnd, nil(), 0);
             return;
@@ -1444,6 +1637,25 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: usize, lp: isize) -> isize {
         let y = ((lp >> 16) as i16 as i32) * 96 / a.dpi;
         let bar = h == a.dock.hwnd;
         let shelf = h == a.shelf;
+        if h == a.tip {
+            if m == WM_PAINT {
+                let mut ps = zeroed();
+                let dc = BeginPaint(h, &mut ps);
+                let img = studio::tooltip(
+                    &a.system,
+                    &View {
+                        prefs: a.prefs,
+                        ..Default::default()
+                    },
+                    a.shelf_hover,
+                    a.shelf_scale,
+                );
+                blit(dc, img, 0, 0);
+                EndPaint(h, &ps);
+                return Some(0);
+            }
+            return None;
+        }
         if shelf && m == WM_PAINT {
             let mut ps = zeroed();
             let dc = BeginPaint(h, &mut ps);
@@ -1596,11 +1808,14 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: usize, lp: isize) -> isize {
             }
             WM_TIMER if wp == 4 => a.highlight(),
             WM_TIMER if wp == 3 => a.motion(),
-            WM_TIMER if wp == 2 => a.clip(),
+            WM_TIMER if wp == 2 => a.fade(),
+            WM_TIMER if wp == 6 && shelf => a.lift(),
             WM_TIMER => a.tick(),
             0x02A3 => {
                 if shelf {
                     a.shelf_hover = 0;
+                    a.animate_dock();
+                    a.label();
                 } else if bar {
                     a.bar_hover = 0
                 } else {
@@ -1633,11 +1848,18 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: usize, lp: isize) -> isize {
                 };
                 if *hovered != id {
                     *hovered = id;
+                    if shelf {
+                        a.animate_dock();
+                        a.label();
+                    }
                     InvalidateRect(h, nil(), 0);
                 }
                 if id > 0 {
                     SetCursor(LoadCursorW(nil(), IDC_HAND));
                 }
+            }
+            WM_MOUSEWHEEL if shelf && a.system.windows.len() > 7 => {
+                a.action(if (wp >> 16) as i16 > 0 { 428 } else { 429 }, 0)
             }
             WM_MOUSEWHEEL if a.page == CLIPS && !bar => {
                 a.action(if (wp >> 16) as i16 > 0 { 172 } else { 173 }, 0)
@@ -1650,6 +1872,16 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: usize, lp: isize) -> isize {
                 },
                 x,
             ),
+            WM_LBUTTONDOWN if shelf => {
+                a.pressed = if (420..=426).contains(&target) {
+                    a.manager
+                        .windows
+                        .get(a.system.first + (target - 420) as usize)
+                        .copied()
+                } else {
+                    None
+                };
+            }
             WM_LBUTTONDOWN if matches!(target, 144 | 145) => {
                 a.drag = target;
                 SetCapture(h);
@@ -1746,6 +1978,20 @@ pub unsafe fn run() {
         instance,
         nil(),
     );
+    let tip = CreateWindowExW(
+        WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT,
+        class.as_ptr(),
+        w("Glimmer label").as_ptr(),
+        WS_POPUP,
+        0,
+        0,
+        1,
+        1,
+        nil(),
+        nil(),
+        instance,
+        nil(),
+    );
     let prefs = skin::decode(&fs::read(data("settings")).unwrap_or_default());
     let (search, results) = network::start();
     let (monitor, samples) = crate::sensors::start();
@@ -1826,6 +2072,7 @@ pub unsafe fn run() {
     let mut a = App {
         manager: wm::Manager::default(),
         shelf,
+        tip,
         shelf_hover: 0,
         shelf_hits: vec![],
         shelf_scale: 1.,
@@ -1882,6 +2129,8 @@ pub unsafe fn run() {
         note,
 
         reveal: None,
+        lift_time: Instant::now(),
+        pressed: None,
         frame: 0,
         meter: crate::meter::Meter::new(),
         wave_color: 0,
@@ -1933,6 +2182,9 @@ pub unsafe fn run() {
             a.dock.remove();
         }
     });
+    if !tip.is_null() {
+        DestroyWindow(tip);
+    }
     if !shelf.is_null() {
         DestroyWindow(shelf);
     }

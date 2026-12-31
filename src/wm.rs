@@ -432,11 +432,20 @@ impl Manager {
             EnumWindows(Some(collect), (&mut wins as *mut Vec<Win>) as isize);
         }
         self.theme(&wins, s.color.filter(|_| c.frames && c.wallpaper));
-        wins.sort_by_key(|e| e.h as usize);
+        wins.sort_by_key(|e| {
+            self.windows
+                .iter()
+                .position(|&id| id == e.h as isize)
+                .unwrap_or(usize::MAX)
+        });
+        let fg = GetForegroundWindow();
+        let active = wins.iter().position(|e| e.h == fg);
+        let active_changed = active != s.active;
+        s.active = active;
+        s.first = s.first.min(wins.len().saturating_sub(7));
         let names: Vec<_> = wins.iter().map(|e| e.title.clone()).collect();
         let icons: Vec<_> = wins
             .iter()
-            .take(7)
             .map(|w| {
                 let big = GetClassLongPtrW(w.h, GCLP_HICON);
                 if big == 0 {
@@ -446,7 +455,7 @@ impl Manager {
                 }
             })
             .collect();
-        let mut changed = s.windows != names || s.icons != icons;
+        let mut changed = active_changed || s.windows != names || s.icons != icons;
         s.icons = icons;
         s.windows = names;
         self.windows = wins.iter().map(|e| e.h as isize).collect();

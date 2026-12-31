@@ -103,9 +103,11 @@ unsafe fn install(c: Config) -> Result<(), String> {
     ] {
         fs::write(root.join(name), bytes).map_err(err)?;
     }
-    let mut old = crate::skin::decode(&fs::read(data("settings")).unwrap_or_default());
-    old[15] = 0;
-    fs::write(data("settings"), old).map_err(err)?;
+    if !data("desktop.bin").exists() {
+        let mut old = crate::skin::decode(&fs::read(data("settings")).unwrap_or_default());
+        old[15] = 0;
+        fs::write(data("settings"), old).map_err(err)?;
+    }
     fs::write(data("desktop.bin"), c.bytes()).map_err(err)?;
     fs::create_dir_all(programs().parent().unwrap()).map_err(err)?;
     shortcut(&app).map_err(|e| e.to_string())?;
@@ -119,7 +121,7 @@ unsafe fn install(c: Config) -> Result<(), String> {
     {
         return Err("Could not register Glimmer in Windows Settings.".into());
     }
-    Command::new(app).spawn().map_err(err)?;
+
     Ok(())
 }
 unsafe fn remove() {
@@ -170,28 +172,52 @@ struct Wizard {
     hover: i32,
     hits: Vec<Hit>,
     working: bool,
+    done: bool,
+    upgrade: bool,
+    job: Option<std::thread::JoinHandle<Result<(), String>>>,
 }
-thread_local! {static STATE:RefCell<Wizard>=RefCell::new(Wizard{c:Config::default(),k:1.,hover:0,hits:vec![],working:false});}
+thread_local! {static STATE:RefCell<Wizard>=RefCell::new(Wizard{c:Config::default(),k:1.,hover:0,hits:vec![],working:false,done:false,upgrade:false,job:None});}
 unsafe extern "system" fn proc(h: HWND, m: u32, wp: usize, lp: isize) -> isize {
     if m == WM_ERASEBKGND {
         return 1;
     }
     if m == WM_CLOSE {
-        PostQuitMessage(0);
+        if !STATE.with(|s| s.borrow().working) {
+            PostQuitMessage(0);
+        }
+        return 0;
+    }
+    if m == WM_TIMER && wp == 8 {
+        let finished = STATE.with(|s| s.borrow().job.as_ref().is_some_and(|job| job.is_finished()));
+        if finished {
+            KillTimer(h, 8);
+            let result =
+                STATE.with(|s| {
+                    let mut a = s.borrow_mut();
+                    let r =
+                        a.job.take().unwrap().join().unwrap_or_else(|_| {
+                            Err("Installation interrupted. Please retry.".into())
+                        });
+                    a.working = false;
+                    a.done = r.is_ok();
+                    a.hover = 0;
+                    a.hits.clear();
+                    r
+                });
+            InvalidateRect(h, nil(), 0);
+            if let Err(e) = result {
+                message(&e, MB_ICONERROR);
+            }
+        }
         return 0;
     }
     if m == WM_APP {
-        if !STATE.with(|s| s.borrow().working) {
-            return 0;
-        }
-        UpdateWindow(h);
-        let c = STATE.with(|s| s.borrow().c);
-        match install(c) {
-            Ok(()) => PostQuitMessage(0),
-            Err(e) => {
-                message(&e, MB_ICONERROR);
-                STATE.with(|s| s.borrow_mut().working = false);
-                InvalidateRect(h, nil(), 0);
+        if STATE.with(|s| s.borrow().done) {
+            match Command::new(destination()).spawn() {
+                Ok(_) => PostQuitMessage(0),
+                Err(e) => {
+                    message(&e.to_string(), MB_ICONERROR);
+                }
             }
         }
         return 0;
@@ -211,7 +237,8 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: usize, lp: isize) -> isize {
             WM_PAINT => {
                 let mut ps = zeroed();
                 let dc = BeginPaint(h, &mut ps);
-                let (img, hits) = studio::installer(a.c, a.hover, a.k, a.working);
+                let (img, hits) =
+                    studio::installer(a.c, a.hover, a.k, a.working, a.upgrade, a.done);
                 a.hits = hits;
                 blit(dc, img, 0, 0);
                 EndPaint(h, &ps);
@@ -230,6 +257,9 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: usize, lp: isize) -> isize {
                 SendMessageW(h, WM_NCLBUTTONDOWN, HTCAPTION as _, lp);
             }
             WM_LBUTTONUP | WM_KEYDOWN if !a.working => {
+                if m == WM_KEYDOWN && lp & (1 << 30) != 0 {
+                    return Some(0);
+                }
                 let action = if m == WM_KEYDOWN {
                     match wp {
                         27 => 7,
@@ -243,11 +273,22 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: usize, lp: isize) -> isize {
                 };
                 match action {
                     7 => PostQuitMessage(0),
-                    399 => {
-                        a.working = true;
+                    399 if a.done => {
                         PostMessageW(h, WM_APP, 0, 0);
                     }
-                    _ => a.c.change(action),
+                    399 => {
+                        a.working = true;
+                        let cfg = a.c;
+                        a.job = Some(std::thread::spawn(move || {
+                            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+                            let result = install(cfg);
+                            CoUninitialize();
+                            result
+                        }));
+                        SetTimer(h, 8, 50, None);
+                    }
+                    _ if !a.done => a.c.change(action),
+                    _ => {}
                 }
                 InvalidateRect(h, nil(), 0);
             }
@@ -303,7 +344,14 @@ pub unsafe fn dispatch() -> bool {
         .min((sw - 30) as f32 / 900.)
         .min((sh - 72) as f32 / 600.);
     let (width, height) = ((900. * k).round() as i32, (600. * k).round() as i32);
-    STATE.with(|s| s.borrow_mut().k = k);
+    STATE.with(|s| {
+        let mut a = s.borrow_mut();
+        a.k = k;
+        a.upgrade = destination().is_file();
+        if let Ok(bytes) = fs::read(data("desktop.bin")) {
+            a.c = Config::load(&bytes);
+        }
+    });
     let h = CreateWindowExW(
         WS_EX_APPWINDOW,
         class.as_ptr(),

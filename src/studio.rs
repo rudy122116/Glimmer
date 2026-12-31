@@ -113,7 +113,14 @@ fn miniature(d: &mut Canvas, n: u8) {
         }
     }
 }
-pub fn installer(cfg: Config, hover: i32, k: f32, working: bool) -> (Pixmap, Vec<Hit>) {
+pub fn installer(
+    cfg: Config,
+    hover: i32,
+    k: f32,
+    working: bool,
+    upgrade: bool,
+    done: bool,
+) -> (Pixmap, Vec<Hit>) {
     let c = base();
     let mut d = canvas(900, 600, k, &c, hover);
     d.boxy(0, 0, 282, 600, 0, 0x1c2428);
@@ -141,7 +148,8 @@ pub fn installer(cfg: Config, hover: i32, k: f32, working: bool) -> (Pixmap, Vec
         match cfg.profile {
             1 => "Keep your existing window layout.",
             2 => "Arrange windows automatically.",
-            _ => "The dock hides the taskbar.",
+            _ if cfg.dock && cfg.hide => "The dock hides the taskbar.",
+            _ => "Your custom desktop layout.",
         },
     );
     d.text(
@@ -152,7 +160,7 @@ pub fn installer(cfg: Config, hover: i32, k: f32, working: bool) -> (Pixmap, Vec
         c.dim,
         false,
         false,
-        if cfg.profile == 3 {
+        if cfg.profile == 3 && cfg.hide && cfg.dock {
             "Quit Glimmer to bring it back."
         } else {
             "Keep the Windows taskbar."
@@ -166,9 +174,76 @@ pub fn installer(cfg: Config, hover: i32, k: f32, working: bool) -> (Pixmap, Vec
         c.dim,
         true,
         false,
-        "Windows x64    /    v0.7.0",
+        "Windows x64    /    v0.8.0",
     );
-    d.text(319, 56, 496, 28, c.fg, true, false, "Choose your desktop");
+    if done {
+        d.boxy(547, 100, 88, 88, 44, c.accent);
+        d.icon(0, 591, 144, 46, c.bg);
+        d.text(315, 239, 550, 30, c.fg, true, true, "Glimmer is ready");
+        d.text(
+            315,
+            288,
+            550,
+            16,
+            c.dim,
+            false,
+            true,
+            "Open it now or find Glimmer in the Start menu.",
+        );
+        d.boxy(329, 347, 524, 82, 17, c.card);
+        d.text(
+            350,
+            373,
+            483,
+            15,
+            c.fg,
+            true,
+            true,
+            "Right-click the top bar to open Settings",
+        );
+        d.text(
+            350,
+            402,
+            483,
+            14,
+            c.dim,
+            false,
+            true,
+            if cfg.spot {
+                "Press Ctrl + Alt + Space to search apps and windows."
+            } else {
+                "Change your desktop profile any time under Profiles."
+            },
+        );
+        key(&mut d, &c, 7, 367, 501, 184, 50, -1, "Close", false);
+        key(
+            &mut d,
+            &c,
+            399,
+            569,
+            501,
+            244,
+            50,
+            0,
+            "Launch Glimmer",
+            true,
+        );
+        return (d.p, d.hits);
+    }
+    d.text(
+        319,
+        56,
+        496,
+        28,
+        c.fg,
+        true,
+        false,
+        if upgrade {
+            "Update Glimmer"
+        } else {
+            "Choose your desktop"
+        },
+    );
     d.text(
         320,
         94,
@@ -177,7 +252,11 @@ pub fn installer(cfg: Config, hover: i32, k: f32, working: bool) -> (Pixmap, Vec
         c.dim,
         false,
         false,
-        "Switch profiles any time in Glimmer Settings.",
+        if upgrade {
+            "Your current profile is selected. Notes and bar settings are kept."
+        } else {
+            "Switch profiles any time in Glimmer Settings."
+        },
     );
     key(&mut d, &c, 7, 842, 18, 38, 38, 15, "", false);
     for i in 0..3 {
@@ -276,8 +355,10 @@ pub fn installer(cfg: Config, hover: i32, k: f32, working: bool) -> (Pixmap, Vec
         if working { -1 } else { 0 },
         if working {
             "Installing…"
+        } else if upgrade {
+            "Update Glimmer"
         } else {
-            "Install and launch"
+            "Install Glimmer"
         },
         true,
     );
@@ -322,7 +403,7 @@ fn row(d: &mut Canvas, c: &Style, y: i32, id: i32, title: &str, hint: &str, ctl:
 }
 pub(super) fn settings(d: &mut Canvas, theme: &Style, s: &System, v: &View) {
     let mut c = base();
-    if s.light {
+    if s.light || v.prefs[9] == 1 || v.prefs[1] == 6 && !s.config.wallpaper {
         c = style(v, s);
     } else if s.config.wallpaper && s.color.is_some() {
         c.accent = theme.accent;
@@ -389,7 +470,7 @@ pub(super) fn settings(d: &mut Canvas, theme: &Style, s: &System, v: &View) {
             name,
         );
     }
-    d.text(23, 593, 182, 12, c.dim, true, false, "GLIMMER    /    0.7");
+    d.text(23, 593, 182, 12, c.dim, true, false, "GLIMMER    /    0.8");
     d.text(258, 44, 432, 25, c.fg, true, false, names[s.section]);
     d.text(
         643,
@@ -407,8 +488,72 @@ pub(super) fn settings(d: &mut Canvas, theme: &Style, s: &System, v: &View) {
     let group = |d: &mut Canvas, y, label: &str| d.text(260, y, 578, 15, c.fg, true, false, label);
     let r =
         |d: &mut Canvas, y, id, title: &str, desc: &str, ctl| row(d, &c, y, id, title, desc, ctl);
+    if s.section == 1 && f.profile == 1 {
+        group(d, 103, "Window tiling is off");
+        r(
+            d,
+            126,
+            318,
+            "Switch desktop profile",
+            "Select Tiling desktop or Full desktop to arrange windows",
+            Go("Profiles"),
+        );
+        return;
+    }
     match s.section {
-        0 | 1 => {
+        0 => {
+            group(d, 103, "Top bar");
+            r(
+                d,
+                126,
+                92,
+                "Bar height",
+                "Adjust the height of the desktop bar",
+                Step(92, format!("{} px", bar_h(&v.prefs))),
+            );
+            r(
+                d,
+                192,
+                90,
+                "Media width",
+                "Maximum space for track and artist",
+                Step(90, format!("{} px", 176 + v.prefs[10] as i32 * 6)),
+            );
+            r(
+                d,
+                258,
+                CUSTOM,
+                "Widgets",
+                "Reorder or hide items on the bar",
+                Go("Customize"),
+            );
+            group(d, 355, "Desktop");
+            r(
+                d,
+                378,
+                318,
+                "Profile",
+                "Choose a desktop layout",
+                Go(PROFILES[f.profile as usize - 1]),
+            );
+            r(
+                d,
+                444,
+                332,
+                "Frosted glass",
+                "Use acrylic on supported Windows desktops",
+                Toggle(f.glass),
+            );
+            r(
+                d,
+                510,
+                333,
+                "Animations",
+                "Fade in panels and animate dock icons",
+                Toggle(f.motion),
+            );
+        }
+        1 => {
             group(d, 103, "Gaps");
             r(
                 d,
@@ -459,10 +604,10 @@ pub(super) fn settings(d: &mut Canvas, theme: &Style, s: &System, v: &View) {
                 r(
                     d,
                     507,
-                    349,
+                    if f.tile { 349 } else { 330 },
                     "Reapply layout",
                     "Arrange open windows again using these gaps",
-                    Go("Tile now"),
+                    Go(if f.tile { "Tile now" } else { "Enable tiling" }),
                 );
             } else {
                 r(
@@ -497,10 +642,14 @@ pub(super) fn settings(d: &mut Canvas, theme: &Style, s: &System, v: &View) {
                 r(
                     d,
                     192,
-                    335,
+                    if f.dock { 335 } else { 336 },
                     "Hide Windows taskbar",
                     "Only while the dock is active",
-                    Toggle(f.hide),
+                    if f.dock {
+                        Toggle(f.hide)
+                    } else {
+                        Go("Enable dock")
+                    },
                 );
                 r(
                     d,
@@ -563,23 +712,53 @@ pub(super) fn settings(d: &mut Canvas, theme: &Style, s: &System, v: &View) {
                 "Tint supported borders and captions with wallpaper colors",
                 Toggle(f.frames),
             );
-            group(d, 423, "Theme");
-            r(
+            group(d, 417, "Palette");
+            for (i, (name, _, _, tint)) in THEMES.iter().enumerate() {
+                let x = 258 + (i as i32 % 4) * 164;
+                let y = 436 + (i as i32 / 4) * 47;
+                let on = v.prefs[8] == i as u8 && !s.light && !f.wallpaper;
+                let id = 80 + i as i32;
+                d.hit(id, x, y, 158, 42);
+                d.boxy(
+                    x,
+                    y,
+                    158,
+                    42,
+                    12,
+                    if on {
+                        c.accent
+                    } else if d.hover == id {
+                        c.soft
+                    } else {
+                        c.card
+                    },
+                );
+                d.boxy(x + 13, y + 13, 16, 16, 8, *tint);
+                d.text(
+                    x + 39,
+                    y + 21,
+                    112,
+                    14,
+                    if on { c.bg } else { c.fg },
+                    true,
+                    false,
+                    name,
+                );
+            }
+            key(
                 d,
-                446,
-                6,
-                "Palette and accents",
-                "Eight palettes, pitch black and artwork colors",
-                Go("Open palette"),
+                &c,
+                88,
+                258,
+                538,
+                202,
+                38,
+                -1,
+                "Pitch black",
+                v.prefs[9] == 1,
             );
-            r(
-                d,
-                512,
-                17,
-                "Size",
-                "Bar height, media width and classic tool sizing",
-                Go("Edit sizes"),
-            );
+            key(d, &c, 6, 467, 538, 207, 38, -1, "Accent and island", false);
+            key(d, &c, 17, 681, 538, 226, 38, -1, "Size controls", false);
         }
         4 => {
             group(d, 103, "Widgets");
@@ -636,94 +815,107 @@ pub(super) fn settings(d: &mut Canvas, theme: &Style, s: &System, v: &View) {
             );
         }
         6 => {
-            group(d, 103, "Keyboard");
-            r(
-                d,
-                126,
-                if f.spot { SPOT } else { 318 },
-                "Spotlight",
-                "Type to search. Use arrows and Enter to open.",
-                if f.spot {
-                    Go("Ctrl + Alt + Space")
-                } else {
-                    Go("Choose profile")
-                },
-            );
-            r(
-                d,
-                192,
-                SETTINGS,
-                "Glimmer settings",
-                "Open this panel from anywhere",
-                Go("Ctrl + Alt + G"),
-            );
-            r(
-                d,
-                258,
-                349,
-                "Reapply layout",
-                "Retile windows when automatic tiling is on",
-                Go("Ctrl + Alt + T"),
-            );
-            r(
-                d,
-                324,
-                311,
-                "Float a window",
-                "Toggle the focused window in or out of tiling",
-                Go("Ctrl + Alt + F"),
-            );
-            r(
-                d,
-                390,
-                311,
-                "Make first",
-                "Move the focused window to the first tile",
-                Go("Ctrl + Alt + M"),
-            );
-            r(
-                d,
-                456,
-                7,
-                "Dismiss",
-                "Close the active Glimmer panel",
-                Go("Esc"),
-            );
+            group(d, 103, "Keyboard shortcuts");
+            for (i, (title, keys)) in [
+                ("Settings", "Ctrl + Alt + G"),
+                ("Spotlight", "Ctrl + Alt + Space"),
+                ("Reapply tiling", "Ctrl + Alt + T"),
+                ("Float focused window", "Ctrl + Alt + F"),
+                ("Make first tile", "Ctrl + Alt + M"),
+                ("Dismiss panel", "Esc"),
+            ]
+            .iter()
+            .enumerate()
+            {
+                let y = 126 + i as i32 * 68;
+                d.boxy(258, y, 650, 60, 12, c.card);
+                d.text(277, y + 30, 345, 15, c.fg, true, false, title);
+                let enabled = match i {
+                    1 => f.spot,
+                    2..=4 => f.tile,
+                    _ => true,
+                };
+                d.text(
+                    665,
+                    y + 30,
+                    226,
+                    14,
+                    if enabled { c.accent } else { c.dim },
+                    true,
+                    true,
+                    if enabled {
+                        keys
+                    } else if i == 1 {
+                        "Spotlight off"
+                    } else {
+                        "Tiling off"
+                    },
+                );
+            }
         }
         7 => {
-            group(d, 103, "Glimmer");
-            r(
-                d,
-                126,
-                18,
-                "Preferences",
-                "Notification access, lyrics and media priority",
-                Go("Open"),
-            );
-            r(
-                d,
-                192,
-                CTRL,
-                "Control center",
-                "Network, Windows colors, brightness and volume",
-                Go("Open"),
-            );
-            r(
-                d,
-                258,
-                CLIPS,
-                "Clipboard history",
-                "View, pause or clear copied text",
-                Go("Open"),
-            );
-            r(
-                d,
-                324,
-                9,
-                "Quit Glimmer",
-                "Restore tiled windows and the taskbar",
-                Go("Quit"),
-            );
+            group(d, 103, "Playback and notifications");
+            for (i, (id, name, hint, n)) in [
+                (62, "Stay on top", "Keep Glimmer above other apps", 2),
+                (
+                    67,
+                    "Spotify first",
+                    "Prefer Spotify to other media sessions",
+                    7,
+                ),
+                (65, "Banners", "Show incoming alerts on the bar", 5),
+                (
+                    66,
+                    "Timer chime",
+                    "Play a sound when your timer finishes",
+                    6,
+                ),
+                (
+                    89,
+                    "Automatic lyrics",
+                    "Send title and artist to LRCLIB for timed lyrics",
+                    14,
+                ),
+                (
+                    20,
+                    "Windows notifications",
+                    "Requires registration and permission",
+                    3,
+                ),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                r(
+                    d,
+                    126 + i as i32 * 66,
+                    id,
+                    name,
+                    hint,
+                    Toggle(v.prefs[n] == u8::from(n == 3)),
+                );
+            }
+            for (i, (id, name)) in [
+                (CTRL, "Control center"),
+                (CLIPS, "Clipboard"),
+                (9, "Quit Glimmer"),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                key(
+                    d,
+                    &c,
+                    id,
+                    258 + i as i32 * 219,
+                    536,
+                    212,
+                    42,
+                    -1,
+                    name,
+                    false,
+                );
+            }
         }
         _ => {
             group(d, 103, "Choose a desktop");
@@ -760,7 +952,20 @@ pub(super) fn settings(d: &mut Canvas, theme: &Style, s: &System, v: &View) {
             );
         }
     }
-    d.text(259, 597, 649, 13, c.accent, true, false, &s.notice);
+    d.text(
+        259,
+        597,
+        649,
+        13,
+        c.accent,
+        true,
+        false,
+        if s.section == 7 && !v.status.is_empty() {
+            v.status
+        } else {
+            &s.notice
+        },
+    );
 }
 
 pub(super) fn spotlight(d: &mut Canvas, c: &Style, s: &System) {
@@ -814,7 +1019,9 @@ pub(super) fn spotlight(d: &mut Canvas, c: &Style, s: &System) {
     );
 }
 pub fn dock_width(s: &System) -> i32 {
-    (s.config.size as i32 + 6) * (5 + s.windows.len().min(7) as i32) + 26
+    (s.config.size as i32 + 6) * (5 + s.windows.len().min(7) as i32)
+        + 26
+        + if s.windows.len() > 7 { 64 } else { 0 }
 }
 pub fn shelf(v: &View, s: &System, k: f32) -> (Pixmap, Vec<Hit>) {
     let c = style(v, s);
@@ -822,6 +1029,19 @@ pub fn shelf(v: &View, s: &System, k: f32) -> (Pixmap, Vec<Hit>) {
     let h = s.config.size as i32 + 20;
     let mut d = canvas(w, h, k, &c, v.hover);
     let stride = s.config.size as i32 + 6;
+    let more = s.windows.len() > 7;
+    if more {
+        for (id, x, icon) in [(428, 17 + 5 * stride, 22), (429, w - 39, 23)] {
+            d.hit(id, x, 4, 30, h - 8);
+            d.icon(
+                icon,
+                x + 15,
+                h / 2,
+                19,
+                if v.hover == id { c.accent } else { c.dim },
+            );
+        }
+    }
     for (i, (id, ic)) in [
         (
             if s.config.spot { SPOT } else { DASH },
@@ -837,20 +1057,21 @@ pub fn shelf(v: &View, s: &System, k: f32) -> (Pixmap, Vec<Hit>) {
     {
         let x = 9 + i as i32 * stride;
         d.hit(id, x, 4, stride, h - 8);
+        let lift = s.lift[i];
         d.boxy(
             x + 3,
-            10,
+            10 - (lift * 5.).round() as i32,
             stride - 6,
             h - 20,
             13,
-            if id == v.hover { c.accent } else { c.card },
+            mix(c.card, c.accent, (lift * 100.) as u32),
         );
         d.icon(
             ic,
             x + stride / 2,
-            h / 2,
-            if id == v.hover { 28 } else { 24 },
-            if id == v.hover {
+            h / 2 - (lift * 5.).round() as i32,
+            (stride - 6).min(24 + (lift * 5.) as i32),
+            if lift > 0.5 {
                 c.bg
             } else {
                 [c.accent, 0xe0b86d, 0xa698f5, 0x68b6c4, c.dim][i]
@@ -860,22 +1081,24 @@ pub fn shelf(v: &View, s: &System, k: f32) -> (Pixmap, Vec<Hit>) {
     if !s.windows.is_empty() {
         d.boxy(13 + stride * 5, 14, 1, h - 28, 0, c.soft);
     }
-    for (i, name) in s.windows.iter().take(7).enumerate() {
-        let x = 17 + (i as i32 + 5) * stride;
+    for (i, name) in s.windows.iter().skip(s.first).take(7).enumerate() {
+        let x = 17 + (i as i32 + 5) * stride + if more { 32 } else { 0 };
         let id = 420 + i as i32;
         d.hit(id, x, 4, stride, h - 8);
+        let lift = s.lift[5 + i];
+        let dy = (lift * 5.).round() as i32;
         d.boxy(
             x + 3,
-            10,
+            10 - dy,
             stride - 6,
             h - 20,
             13,
-            if id == v.hover { c.soft } else { c.card },
+            mix(c.card, c.accent, (lift * 26.) as u32),
         );
-        if s.icons.get(i).copied().unwrap_or(0) == 0 {
+        if s.icons.get(i + s.first).copied().unwrap_or(0) == 0 {
             d.text(
                 x + 3,
-                h / 2,
+                h / 2 - dy,
                 stride - 6,
                 17,
                 c.fg,
@@ -884,7 +1107,16 @@ pub fn shelf(v: &View, s: &System, k: f32) -> (Pixmap, Vec<Hit>) {
                 &name.chars().take(2).collect::<String>().to_uppercase(),
             );
         }
-        d.boxy(x + stride / 2 - 5, h - 7, 10, 3, 1, c.accent);
+        let active = s.active == Some(i + s.first);
+        let n = if active { 18 } else { 6 };
+        d.boxy(
+            x + stride / 2 - n / 2,
+            h - 7,
+            n,
+            3,
+            1,
+            if active { c.accent } else { c.dim },
+        );
     }
     (d.p, d.hits)
 }
@@ -911,15 +1143,18 @@ mod tests {
             assert!(hits
                 .iter()
                 .all(|&(_, x, y, w, h)| x >= 0 && y >= 0 && x + w <= 960 && y + h <= 620));
+            if export && i == 3 {
+                img.save_png("../Glimmer-08-Appearance.png").unwrap();
+            }
             if export && i == 0 {
-                img.save_png("../Glimmer-Settings.png").unwrap();
+                img.save_png("../Glimmer-08-Settings.png").unwrap();
             }
         }
         for n in 1..=3 {
-            let (img, hits) = installer(Config::profile(n), 0, 1., false);
+            let (img, hits) = installer(Config::profile(n), 0, 1., false, false, false);
             assert_eq!(hits.len(), 6);
             if export && n == 3 {
-                img.save_png("../Glimmer-Setup.png").unwrap();
+                img.save_png("../Glimmer-08-Setup.png").unwrap();
             }
         }
         s.entries = vec![Entry("Files".into(), Target::Action(1))];
@@ -1010,7 +1245,7 @@ fn desktop_preview() {
             Some(&mask),
         );
     }
-    d.p.save_png("../Glimmer-Desktop.png").unwrap();
+    d.p.save_png("../Glimmer-08-Desktop.png").unwrap();
 }
 
 // Premultiply the surface pixels for the system backdrop. Preserve foreground text.
@@ -1040,4 +1275,62 @@ fn glass_alpha() {
         assert_eq!(img.data()[3], 170);
         assert_eq!(img.data()[0], if light { 170 } else { 34 });
     }
+}
+
+pub fn tooltip(s: &System, v: &View, id: i32, k: f32) -> Pixmap {
+    let c = style(v, s);
+    let label = match id {
+        SPOT => "Spotlight",
+        DASH => "Dashboard",
+        450 => "File Explorer",
+        MEDIA => "Media",
+        4 => "Notes",
+        SETTINGS => "Glimmer settings",
+        420..=426 => s
+            .windows
+            .get(s.first + (id - 420) as usize)
+            .map_or("Window", String::as_str),
+        428 => "Previous windows",
+        429 => "More windows",
+        _ => "",
+    };
+    let width = (label.chars().count() as i32 * 9 + 36).clamp(92, 336);
+    let mut d = canvas(width, 36, k, &c, 0);
+    d.text(9, 18, width - 18, 14, c.fg, true, true, label);
+    d.p
+}
+#[test]
+fn dock_and_preferences() {
+    let mut s = System {
+        config: Config::profile(3),
+        windows: (0..16).map(|i| format!("Editor {i}")).collect(),
+        ..Default::default()
+    };
+    let v = View {
+        prefs: defaults(),
+        page: SETTINGS,
+        ..Default::default()
+    };
+    for first in [0, 7, 9] {
+        s.first = first;
+        for size in [32, 44, 64] {
+            s.config.size = size;
+            let (_, hits) = shelf(&v, &s, 1.25);
+            assert_eq!(hits.len(), 14);
+            for (i, &(id, x, _, w, _)) in hits.iter().enumerate() {
+                assert!(x >= 0 && x + w <= dock_width(&s));
+                assert!(hits[..i]
+                    .iter()
+                    .all(|&(_, a, _, b, _)| a + b <= x || x + w <= a));
+                assert!(tooltip(&s, &v, id, 1.).width() >= 92);
+            }
+        }
+    }
+    s.section = 7;
+    let (_, hits) = panel(&v, &s, 1.);
+    for id in [62, 67, 65, 66, 89, 20, 9] {
+        assert!(hits.iter().any(|e| e.0 == id));
+    }
+    let (_, hits) = installer(s.config, 0, 1., false, true, true);
+    assert_eq!(hits.iter().map(|h| h.0).collect::<Vec<_>>(), [7, 399]);
 }
