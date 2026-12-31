@@ -1,6 +1,10 @@
 use crate::bridge::*;
 use crate::lookup::network::{self, Query, Reply};
 use crate::skin::{self, View};
+use crate::{
+    desktop,
+    skin::shell::{self, CITY, CTRL, DASH, MEDIA, PERF},
+};
 use std::{
     cell::RefCell,
     fs,
@@ -11,6 +15,10 @@ use std::{
     time::{Duration, Instant},
 };
 use windows::{Win32::System::WinRT::*, UI::Notifications::Management::*};
+use windows_sys::Win32::UI::{
+    Input::KeyboardAndMouse::{IsWindowEnabled, ReleaseCapture, SetCapture},
+    Shell::{ABN_FULLSCREENAPP, ABN_POSCHANGED},
+};
 use windows_sys::Win32::{
     Foundation::*,
     Graphics::Gdi::*,
@@ -48,6 +56,19 @@ fn key(s: &Song) -> String {
     format!("{hash:016x}.lrc")
 }
 struct App {
+    dock: desktop::Dock,
+    bar_hits: Vec<skin::Hit>,
+    bar_hover: i32,
+    system: shell::System,
+    city_edit: HWND,
+    weather: Sender<String>,
+    forecasts: Receiver<(String, Option<(String, String)>)>,
+    last_request: Instant,
+    display: Sender<Option<u32>>,
+    levels: Receiver<Option<u32>>,
+    drag: i32,
+    activated: bool,
+
     h: HWND,
     edit: HWND,
     dpi: i32,
@@ -112,12 +133,40 @@ impl App {
             .map(|t| t.saturating_duration_since(Instant::now()).as_millis() as i64)
             .unwrap_or(self.remaining)
     }
+    fn bar(&self) -> bool {
+        self.prefs[15] == 0
+    }
+    fn wide(&self) -> bool {
+        (DASH..=CITY).contains(&self.page)
+    }
+    fn scale(&self) -> f32 {
+        let (w, h) = shell::extent(self.page);
+        let available =
+            unsafe { GetSystemMetrics(SM_CYSCREEN) } - self.dock.rc.bottom - self.px(62);
+        (self.dpi as f32 / 96.)
+            .min((unsafe { GetSystemMetrics(SM_CXSCREEN) } - 16) as f32 / w as f32)
+            .min(available as f32 / h as f32)
+            .max(0.35)
+    }
+    unsafe fn arrange(&mut self) {
+        if self.bar() {
+            self.dock
+                .place(self.px(shell::bar_h(&self.prefs)), self.prefs[2] == 0);
+        } else {
+            self.dock.remove();
+            self.dock.rc = zeroed();
+        }
+    }
     fn size(&self) -> (i32, i32) {
+        if self.wide() {
+            return shell::extent(self.page);
+        }
+
         skin::size(self.page, self.banner.is_some(), &self.prefs)
     }
     unsafe fn clip(&mut self) {
         let (w, h) = self.size();
-        let (x, y) = (self.px(w), self.px(h));
+        let (x, y) = self.dimensions(w, h);
         let r = self.px(if self.page == 0 { h } else { 60 });
         let mut inset = 0;
         let mut bottom = y;
@@ -147,11 +196,32 @@ impl App {
         }
         InvalidateRect(self.h, nil(), 0);
     }
+    fn dimensions(&self, w: i32, h: i32) -> (i32, i32) {
+        if self.wide() {
+            let k = self.scale();
+            ((w as f32 * k).round() as i32, (h as f32 * k).round() as i32)
+        } else {
+            (self.px(w), self.px(h))
+        }
+    }
     unsafe fn layout(&mut self) {
+        self.system.light = self.prefs[4] == 1;
+        InvalidateRect(self.dock.hwnd, nil(), 0);
+        if self.bar() && self.page == 0 {
+            self.meter.toggle(false);
+            KillTimer(self.h, 2);
+            KillTimer(self.h, 3);
+            KillTimer(self.h, 4);
+            self.reveal = None;
+            self.activated = false;
+            ShowWindow(self.h, SW_HIDE);
+            return;
+        }
+
         self.hits.clear();
         self.hover = 0;
         let (width, height) = self.size();
-        let (x, y) = (self.px(width), self.px(height));
+        let (x, y) = self.dimensions(width, height);
         let notch = self.prefs[0] == 1;
         let mut old: RECT = zeroed();
         GetWindowRect(self.h, &mut old);
@@ -169,7 +239,11 @@ impl App {
             None
         };
         self.clip();
-        let left = (GetSystemMetrics(SM_CXSCREEN) - x) / 2;
+        let left = if self.page == CTRL {
+            GetSystemMetrics(SM_CXSCREEN) - x - self.px(10)
+        } else {
+            (GetSystemMetrics(SM_CXSCREEN) - x) / 2
+        };
         SetWindowPos(
             self.h,
             if self.prefs[2] == 0 {
@@ -178,11 +252,31 @@ impl App {
                 HWND_NOTOPMOST
             },
             left,
-            if notch { 0 } else { self.px(10) },
+            if self.bar() {
+                self.dock.rc.bottom + self.px(7)
+            } else if notch {
+                0
+            } else {
+                self.px(10)
+            },
             x,
             y,
             SWP_NOACTIVATE,
         );
+        ShowWindow(self.h, SW_SHOWNOACTIVATE);
+        if self.page != 0 {
+            SetForegroundWindow(self.h);
+            self.activated = GetForegroundWindow() == self.h;
+        }
+        ShowWindow(
+            self.city_edit,
+            if self.page == CITY { SW_SHOW } else { SW_HIDE },
+        );
+        if self.page == CITY {
+            let k = self.scale();
+            let px = |n: f32| (k * n).round() as i32;
+            MoveWindow(self.city_edit, px(23.), px(90.), px(353.), px(37.), 1);
+        }
         ShowWindow(self.edit, if self.page == 4 { SW_SHOW } else { SW_HIDE });
         if self.page == 4 {
             let (k, dx, dy) = skin::transform(&self.prefs);
@@ -196,6 +290,8 @@ impl App {
                 1,
             );
             SetFocus(self.edit);
+        } else if self.page == CITY {
+            SetFocus(self.city_edit);
         } else if GetForegroundWindow() == self.h {
             SetFocus(self.h);
         }
@@ -251,6 +347,49 @@ impl App {
         let size = self.size();
         let mut changed = false;
         self.frame = (self.frame + 1) % 1200;
+        if self.page != 0 && self.bar() && IsWindowEnabled(self.h) != 0 {
+            let fg = GetForegroundWindow();
+            if fg == self.h {
+                self.activated = true
+            } else if self.activated
+                && !fg.is_null()
+                && fg != self.dock.hwnd
+                && self.access.is_none()
+            {
+                self.action(7, 0);
+            }
+        }
+        if self.frame % 7 == 0 {
+            desktop::status(&mut self.system, &mut self.metrics);
+            if self.frame % 210 == 0 && matches!(self.page, DASH | PERF) {
+                desktop::storage(&mut self.system);
+            }
+            if self.frame % 14 == 0 {
+                desktop::sound(&mut self.system, None);
+            }
+            if self.bar() {
+                InvalidateRect(self.dock.hwnd, nil(), 0);
+            }
+            changed |= matches!(self.page, DASH | PERF | MEDIA | CTRL);
+            if !self.system.city.is_empty()
+                && self.last_request.elapsed() >= Duration::from_secs(1800)
+            {
+                let _ = self.weather.send(self.system.city.clone());
+                self.last_request = Instant::now();
+            }
+        }
+        while let Ok((city, response)) = self.forecasts.try_recv() {
+            if city == self.system.city {
+                let (temp, cond) = response.unwrap_or_else(|| ("N/A".into(), String::new()));
+                self.system.weather = temp;
+                self.system.condition = cond;
+                changed = true;
+            }
+        }
+        while let Ok(level) = self.levels.try_recv() {
+            self.system.brightness = level;
+            changed = true;
+        }
         if self.page == 4 && self.frame % 4 == 0 {
             self.save_note()
         }
@@ -287,7 +426,7 @@ impl App {
         }
         while let Ok(m) = self.samples.try_recv() {
             self.metrics = m;
-            changed |= self.page == 16;
+            changed |= matches!(self.page, 16 | DASH | PERF);
         }
         while let Ok((id, res)) = self.results.try_recv() {
             if self.revision == id {
@@ -309,6 +448,7 @@ impl App {
                         || self.song.playing != s.playing
                         || !std::sync::Arc::ptr_eq(&s.art, &self.song.art) && !s.art.is_empty()
                         || (self.page == 1 && self.song.pos != s.pos);
+                    self.system.album = s.album.clone();
                     self.song = s;
                     self.sample = Instant::now();
                     if track {
@@ -317,7 +457,7 @@ impl App {
                         }
                         self.revision += 1;
                         self.lookup.clear();
-                        if self.page == 1 {
+                        if matches!(self.page, 1 | MEDIA) {
                             self.status.clear();
                         }
                         self.lines = crate::lyrics(
@@ -348,11 +488,16 @@ impl App {
                 _ => {}
             }
         }
+        if changed && self.bar() {
+            InvalidateRect(self.dock.hwnd, nil(), 0);
+        }
         if self.size() != size {
             self.layout()
         }
         if changed
-            || (matches!(self.page, 1 | 24) && self.song.playing && self.frame % 4 == 0)
+            || (matches!(self.page, 1 | 24 | DASH | MEDIA)
+                && self.song.playing
+                && self.frame % (if self.page == MEDIA { 1 } else { 4 }) == 0)
             || (self.due.is_some() && self.frame % 6 == 0)
             || self.frame % 7 == 0 && today().wSecond <= 1
         {
@@ -374,6 +519,71 @@ impl App {
         }
         let old_page = self.page;
         match id {
+            DASH..=CITY => {
+                self.page = id;
+                self.status.clear();
+                if id == CTRL {
+                    let _ = self.display.send(None);
+                    desktop::sound(&mut self.system, None);
+                }
+                if id == CITY {
+                    SetWindowTextW(self.city_edit, w(&self.system.city).as_ptr());
+                }
+                if matches!(id, DASH | PERF) {
+                    desktop::storage(&mut self.system);
+                }
+            }
+            136 => {
+                let _ = self.tx.send(Command::Seek(
+                    self.song.len * (x - 277).clamp(0, 218) as i64 / 218,
+                ));
+                return;
+            }
+            140 | 141 | 143 | 147..=149 => {
+                self.action(7, 0);
+                desktop::shortcut(id);
+                return;
+            }
+            142 => {
+                self.prefs[4] ^= 1;
+            }
+            144..=146 => {
+                let n = ((x - 74).clamp(0, 203) * 100 + 101) / 203;
+                if id == 145 {
+                    self.system.brightness = Some(n as u32);
+                    let _ = self.display.send(Some(n as u32));
+                } else {
+                    desktop::sound(&mut self.system, Some(if id == 146 { -1 } else { n }));
+                }
+                InvalidateRect(self.h, nil(), 0);
+                InvalidateRect(self.dock.hwnd, nil(), 0);
+                return;
+            }
+            150 | 151 => {
+                let mut buf = [0u16; 96];
+                let n = GetWindowTextW(self.city_edit, buf.as_mut_ptr(), 96);
+                let name = if id == 150 {
+                    String::new()
+                } else {
+                    String::from_utf16_lossy(&buf[..n as usize])
+                        .trim()
+                        .to_owned()
+                };
+                self.system.city = name.clone();
+                let _ = fs::write(data("city.txt"), &name);
+                self.system.weather.clear();
+                self.system.condition.clear();
+                if !name.is_empty() {
+                    self.system.weather = "…".into();
+                    let _ = self.weather.send(name);
+                    self.last_request = Instant::now();
+                }
+                self.page = DASH;
+            }
+            153 => {
+                self.prefs[15] ^= 1;
+                self.arrange();
+            }
             1..=6 | 16..=18 => {
                 self.page = id;
                 if id <= 5 || id == 16 {
@@ -408,7 +618,7 @@ impl App {
                 return;
             }
             24 => self.page = 24,
-            108..=112 => {
+            107..=113 => {
                 let k = self.lines.partition_point(|x| x.0 <= self.pos()) as i32 - 1;
                 if let Some((ms, _)) = self.lines.get((k + id - 110) as usize) {
                     let _ = self.tx.send(Command::Seek((*ms).max(0)));
@@ -477,11 +687,15 @@ impl App {
             51 => self.month = 0,
             52 => self.month = (self.month + 1).min(1200),
             80..=87 => {
+                self.prefs[4] = 0;
                 self.prefs[8] = (id - 80) as u8;
                 self.prefs[1] = 6;
                 self.prefs[9] = 0;
             }
-            88 => self.prefs[9] ^= 1,
+            88 => {
+                self.prefs[4] = 0;
+                self.prefs[9] ^= 1;
+            }
             89 => {
                 self.prefs[14] ^= 1;
                 self.revision += 1;
@@ -514,13 +728,14 @@ impl App {
             }
             _ => return,
         }
-        if (old_page == 16) != (self.page == 16) {
-            let _ = self.monitor.send(self.page == 16);
-            if self.page != 16 {
-                self.metrics = skin::Metrics::default();
-            }
+        let monitoring = |p| matches!(p, 16 | DASH | PERF);
+        if monitoring(old_page) != monitoring(self.page) {
+            let _ = self.monitor.send(monitoring(self.page));
         }
-        if id >= 60 || id == 20 {
+        if self.bar() && matches!(id, 62 | 92..=93 | 98..=99 | 101) {
+            self.arrange();
+        }
+        if matches!(id, 20 | 60..=101 | 142 | 153) {
             self.save();
         }
         self.layout()
@@ -538,7 +753,8 @@ impl App {
     fn moving(&self) -> bool {
         self.song.playing
             && !self.song.title.is_empty()
-            && (self.page == 1 || (self.page == 0 && self.due.is_none() && self.banner.is_none()))
+            && (matches!(self.page, 1 | MEDIA)
+                || (!self.bar() && self.page == 0 && self.due.is_none() && self.banner.is_none()))
     }
     unsafe fn highlight(&mut self) {
         if !matches!(self.page, 1 | 24) || !self.song.playing {
@@ -573,6 +789,26 @@ impl App {
             return;
         }
         self.meter.step();
+        if self.page == MEDIA {
+            let k = self.scale();
+            let v = View {
+                prefs: self.prefs,
+                art: &self.song.art,
+                playing: true,
+                pos: self.pos(),
+                len: self.song.len,
+                phase: self.meter.phase,
+                level: self.meter.envelope,
+                ..Default::default()
+            };
+            let img = shell::radial(&v, &self.system, k);
+            let dc = GetDC(self.h);
+            if !dc.is_null() {
+                Self::blit(dc, img, (17. * k).round() as i32, (120. * k).round() as i32);
+                ReleaseDC(self.h, dc);
+            }
+            return;
+        }
         let (x, y, w, h) = skin::wave_rect(self.page, &self.prefs, self.dpi as f32 / 96.);
         let image = skin::wave(
             w,
@@ -588,16 +824,18 @@ impl App {
             ReleaseDC(self.h, dc);
         }
     }
-    unsafe fn draw(&mut self, d: HDC) {
-        let moving = self.moving();
-        if self.meter.toggle(moving) {
-            if moving {
-                SetTimer(self.h, 3, 16, None);
-            } else {
-                KillTimer(self.h, 3);
+    unsafe fn draw(&mut self, d: HDC, bar: bool) {
+        if !bar {
+            let moving = self.moving();
+            if self.meter.toggle(moving) {
+                if moving {
+                    SetTimer(self.h, 3, 16, None);
+                } else {
+                    KillTimer(self.h, 3);
+                }
             }
+            self.wave_color = skin::accent(&self.prefs, &self.song.art);
         }
-        self.wave_color = skin::accent(&self.prefs, &self.song.art);
         let timed = matches!(self.page, 1 | 24) && self.song.playing && !self.lines.is_empty();
         if timed {
             SetTimer(self.h, 4, 32, None);
@@ -608,7 +846,7 @@ impl App {
         let song = &self.song;
         let v = View {
             page: self.page,
-            hover: self.hover,
+            hover: if bar { self.bar_hover } else { self.hover },
             prefs: self.prefs,
             metrics: self.metrics,
             lookup: &self.lookup,
@@ -636,6 +874,20 @@ impl App {
             phase: self.meter.phase,
             level: self.meter.envelope,
         };
+        if bar {
+            let k = self.dpi as f32 / 96.;
+            let width = ((self.dock.rc.right - self.dock.rc.left) as f32 / k).ceil() as i32;
+            let (img, hits) = shell::bar(&v, &self.system, width, k);
+            self.bar_hits = hits;
+            Self::blit(d, img, 0, 0);
+            return;
+        }
+        if self.wide() {
+            let (img, hits) = shell::panel(&v, &self.system, self.scale());
+            self.hits = hits;
+            Self::blit(d, img, 0, 0);
+            return;
+        }
         self.lyric_index = v.lines.partition_point(|x| x.0 <= v.pos) as i32 - 1;
         let (image, hits) = skin::render(&v, self.dpi as f32 / 96.);
         self.hits = hits;
@@ -719,17 +971,65 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: usize, lp: isize) -> isize {
         let a = guard.as_mut()?;
         let x = (lp as i16 as i32) * 96 / a.dpi;
         let y = ((lp >> 16) as i16 as i32) * 96 / a.dpi;
-        let (x, y) = if a.page == 0 {
+        let bar = h == a.dock.hwnd;
+        if bar && m == a.dock.restart && m != 0 {
+            a.dock.registered = false;
+            if a.bar() {
+                a.arrange();
+            }
+            return Some(0);
+        }
+        if bar && m == desktop::NOTICE {
+            if a.bar() {
+                match wp as u32 {
+                    ABN_POSCHANGED => {
+                        a.arrange();
+                        if a.page != 0 {
+                            a.layout();
+                        }
+                    }
+                    ABN_FULLSCREENAPP => {
+                        if lp != 0 {
+                            a.action(7, 0);
+                            ShowWindow(h, SW_HIDE);
+                        } else {
+                            a.arrange();
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            return Some(0);
+        }
+        if bar && m == WM_DISPLAYCHANGE && a.bar() {
+            a.arrange();
+            a.layout();
+            return Some(0);
+        }
+        let (x, y) = if bar || a.page == 0 {
             (x, y)
         } else {
-            let (k, dx, dy) = skin::transform(&a.prefs);
+            let (k, dx, dy) = if a.wide() {
+                (a.scale(), 0, 0)
+            } else {
+                skin::transform(&a.prefs)
+            };
             (((x - dx) as f32 / k) as i32, ((y - dy) as f32 / k) as i32)
+        };
+        let target = if bar {
+            a.bar_hits
+                .iter()
+                .rev()
+                .find(|&&(_, l, t, w, h)| x >= l && x < l + w && y >= t && y < t + h)
+                .map_or(0, |v| v.0)
+        } else {
+            a.at(x, y)
         };
         match m {
             WM_PAINT => {
                 let mut ps = zeroed();
                 let dest = BeginPaint(h, &mut ps);
-                a.draw(dest);
+                a.draw(dest, bar);
                 EndPaint(h, &ps);
             }
             WM_CTLCOLOREDIT => {
@@ -745,7 +1045,11 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: usize, lp: isize) -> isize {
             WM_TIMER if wp == 2 => a.clip(),
             WM_TIMER => a.tick(),
             0x02A3 => {
-                a.hover = 0;
+                if bar {
+                    a.bar_hover = 0
+                } else {
+                    a.hover = 0;
+                }
                 InvalidateRect(h, nil(), 0);
             }
             WM_MOUSEMOVE => {
@@ -759,9 +1063,14 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: usize, lp: isize) -> isize {
                     dwHoverTime: 0,
                 };
                 TrackMouseEvent(&mut track);
-                let id = a.at(x, y);
-                if a.hover != id {
-                    a.hover = id;
+                if !bar && a.drag != 0 {
+                    a.action(a.drag, x);
+                    return Some(0);
+                }
+                let id = target;
+                let hovered = if bar { &mut a.bar_hover } else { &mut a.hover };
+                if *hovered != id {
+                    *hovered = id;
                     InvalidateRect(h, nil(), 0);
                 }
                 if id > 0 {
@@ -769,7 +1078,24 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: usize, lp: isize) -> isize {
                 }
             }
             WM_RBUTTONUP => a.action(if matches!(a.page, 6 | 17 | 18) { 7 } else { 6 }, x),
-            WM_LBUTTONUP => a.action(a.at(x, y), x),
+            WM_LBUTTONDOWN if matches!(target, 144 | 145) => {
+                a.drag = target;
+                SetCapture(h);
+                a.action(target, x);
+            }
+            WM_CAPTURECHANGED => a.drag = 0,
+            WM_LBUTTONUP => {
+                if a.drag != 0 {
+                    let id = a.drag;
+                    a.drag = 0;
+                    ReleaseCapture();
+                    a.action(id, x);
+                } else if bar && target == a.page && target != 0 {
+                    a.action(7, x);
+                } else {
+                    a.action(target, x);
+                }
+            }
             WM_CLOSE => {
                 a.save_note();
                 PostQuitMessage(0);
@@ -816,6 +1142,24 @@ pub unsafe fn run() {
     let dpi = GetDpiForWindow(h) as i32;
     let px = |n: i32| (n * dpi + 48) / 96;
     let _ = fs::create_dir_all(data(""));
+    let bar = CreateWindowExW(
+        WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+        class.as_ptr(),
+        w("Glimmer bar").as_ptr(),
+        WS_POPUP,
+        0,
+        0,
+        1,
+        1,
+        nil(),
+        nil(),
+        instance,
+        nil(),
+    );
+    if bar.is_null() {
+        DestroyWindow(h);
+        return;
+    }
     let prefs = skin::decode(&fs::read(data("settings")).unwrap_or_default());
     let (search, results) = network::start();
     let (monitor, samples) = crate::sensors::start();
@@ -862,7 +1206,48 @@ pub unsafe fn run() {
     let (tx, rx) = start();
     let _ = tx.send(Command::Prefer(prefs[7] == 0));
     let _ = tx.send(Command::Listen(prefs[3] == 1));
+    let city_edit = CreateWindowExW(
+        0,
+        w("EDIT").as_ptr(),
+        nil(),
+        WS_CHILD | ES_AUTOHSCROLL as u32,
+        0,
+        0,
+        1,
+        1,
+        h,
+        nil(),
+        instance,
+        nil(),
+    );
+    SendMessageW(city_edit, WM_SETFONT, font as usize, 1);
+    let (weather, forecasts) = desktop::weather();
+    let (display, levels) = desktop::displays();
+    let mut system = shell::System {
+        name: std::env::var("USERNAME").unwrap_or("Windows".into()),
+        computer: std::env::var("COMPUTERNAME").unwrap_or_default(),
+        city: fs::read_to_string(data("city.txt")).unwrap_or_default(),
+        ..Default::default()
+    };
+    if !system.city.is_empty() {
+        let _ = weather.send(system.city.clone());
+        system.weather = "…".into();
+    }
+    desktop::sound(&mut system, None);
+    desktop::storage(&mut system);
     let mut a = App {
+        dock: desktop::Dock::new(bar),
+        system,
+        city_edit,
+        bar_hits: vec![],
+        bar_hover: 0,
+        weather,
+        forecasts,
+        display,
+        levels,
+        last_request: Instant::now(),
+        drag: 0,
+        activated: false,
         lookup: String::new(),
         revision: 0,
         search,
@@ -901,12 +1286,22 @@ pub unsafe fn run() {
         wave_color: 0,
         lyric_index: -1,
     };
+    desktop::status(&mut a.system, &mut a.metrics);
+    a.arrange();
     a.layout();
     APP.with(|cell| *cell.borrow_mut() = Some(a));
-    ShowWindow(h, SW_SHOWNOACTIVATE);
+    InvalidateRect(bar, nil(), 0);
     SetTimer(h, 1, 150, None);
     let mut msg: MSG = zeroed();
     while GetMessageW(&mut msg, nil(), 0, 0) > 0 {
+        if msg.hwnd == city_edit && msg.message == WM_KEYDOWN && msg.wParam == 13 {
+            APP.with(|cell| {
+                if let Some(a) = cell.borrow_mut().as_mut() {
+                    a.action(151, 0)
+                }
+            });
+            continue;
+        }
         if msg.message == WM_KEYDOWN && msg.wParam == 27 {
             APP.with(|cell| {
                 if let Some(a) = cell.borrow_mut().as_mut() {
@@ -918,6 +1313,12 @@ pub unsafe fn run() {
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
     }
+    APP.with(|cell| {
+        if let Some(mut a) = cell.borrow_mut().take() {
+            a.dock.remove();
+        }
+    });
+    DestroyWindow(bar);
     DestroyWindow(h);
     DeleteObject(font);
 }

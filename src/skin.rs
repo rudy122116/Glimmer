@@ -1,3 +1,5 @@
+#[path = "shell.rs"]
+pub mod shell;
 use ab_glyph::{point, Font, FontRef, ScaleFont, VariableFont};
 use svgtypes::{SimplePathSegment::*, SimplifyingPathParser};
 use tiny_skia::*;
@@ -221,6 +223,17 @@ impl Canvas {
     }
     fn icon(&mut self, id: i32, cx: i32, cy: i32, n: i32, c: u32) {
         let path=match id{
+130=>"M3 9H7L12 5V19L7 15H3Z M16 9Q19 12 16 15 M19 6Q25 12 19 18",
+134=>"M3 9H7L12 5V19L7 15H3Z M16 9L22 15 M16 15L22 9",
+131=>"M6 19A5 5 0 0 1 5 9A7 7 0 0 1 18 10A4.5 4.5 0 0 1 18 19Z",
+132=>"M17 12a5 5 0 1 1-10 0a5 5 0 1 1 10 0 M12 2V4M12 20V22M2 12H4M20 12H22M5 5L6 6M18 18L19 19M5 19L6 18M18 6L19 5",
+133=>"M16 7a4 4 0 1 1-8 0a4 4 0 1 1 8 0 M4 20Q4 14 12 14Q20 14 20 20Z",
+135=>"M2 6H20V18H2Z M23 10V14 M6 10V14 M10 10V14",
+137=>"M2 8Q12 0 22 8 M5 12Q12 6 19 12 M8 16Q12 12 16 16 M12 19V20",
+138=>"M6 6L18 17L11 22V2L18 7L6 18",
+139=>"M3 9V3H9 M15 3H21V9 M21 15V21H15 M9 21H3V15 M8 8H16V16H8Z",
+154=>"M3 4H21V17H3Z M12 17V21 M7 21H17",
+152=>"M3 3H10V10H3Z M14 3H21V10H14Z M3 14H10V21H3Z M14 14H21V21H14Z",
 0=>"M10 1 Q11 11 21 13 Q11 14 10 24 Q9 14 0 13 Q9 11 10 1Z M19 0 Q20 4 24 5 Q20 6 19 10 Q18 6 14 5 Q18 4 19 0Z",
 1=>"M9 17V5L21 3V15 M9 9L21 7 M9 17a3.5 3 0 1 1-7 0a3.5 3 0 1 1 7 0 M21 15a3.5 3 0 1 1-7 0a3.5 3 0 1 1 7 0",
 2=>"M4 17Q2 17 4 14Q5 13 5 9A7 7 0 0 1 19 9Q19 13 20 14Q22 17 20 17Z M10 20Q12 23 14 20",
@@ -310,7 +323,9 @@ _=>"M5 12L10 17L19 7"};
         }
     }
     fn cover(&mut self, x: i32, y: i32, n: i32, art: &[u8]) {
-        let r = n / 4;
+        self.cover_radius(x, y, n, n / 4, art);
+    }
+    fn cover_radius(&mut self, x: i32, y: i32, n: i32, r: i32, art: &[u8]) {
         if art.len() == 65536 {
             let mut mask = Mask::new(self.p.width(), self.p.height()).unwrap();
             mask.fill_path(&round(x, y, n, n, r), FillRule::Winding, true, self.tr());
@@ -1108,15 +1123,15 @@ pub fn render(v: &View, s: f32) -> (Pixmap, Vec<Hit>) {
                     d.btn(75, 290, 222, 89, 34, "Cover", -1, v.prefs[1] == 5);
                     d.btn(76, 386, 222, 94, 34, "Theme", -1, v.prefs[1] == 6);
                     d.btn(
-                        60,
+                        153,
                         22,
                         277,
                         220,
                         40,
-                        if v.prefs[0] == 0 {
-                            "Shape  /  Island"
+                        if v.prefs[15] == 0 {
+                            "Mode  /  Top bar"
                         } else {
-                            "Shape  /  Notch"
+                            "Mode  /  Island"
                         },
                         -1,
                         false,
@@ -1140,8 +1155,30 @@ pub fn render(v: &View, s: f32) -> (Pixmap, Vec<Hit>) {
                     let (cw, ch) = size(0, false, &v.prefs);
                     let (ew, eh) = size(1, false, &v.prefs);
                     for (i, (name, n)) in [
-                        ("Island width", cw),
-                        ("Island height", ch),
+                        (
+                            if v.prefs[15] == 0 {
+                                "Media width"
+                            } else {
+                                "Island width"
+                            },
+                            if v.prefs[15] == 0 {
+                                176 + v.prefs[10] as i32 * 6
+                            } else {
+                                cw
+                            },
+                        ),
+                        (
+                            if v.prefs[15] == 0 {
+                                "Bar height"
+                            } else {
+                                "Island height"
+                            },
+                            if v.prefs[15] == 0 {
+                                shell::bar_h(&v.prefs)
+                            } else {
+                                ch
+                            },
+                        ),
                         ("Panel width", ew),
                         ("Panel height", eh),
                     ]
@@ -1303,18 +1340,37 @@ fn sheets() {
         }
     }
     if std::env::var_os("GLIMMER_PREVIEW").is_some() {
-        let mut sheet = Pixmap::new(1560, 1320).unwrap();
-        for (page, x, y, theme) in [
-            (1, 0, 0, 0),
-            (24, 804, 0, 2),
-            (6, 0, 690, 0),
-            (16, 804, 690, 7),
+        let mut sys = shell::System {
+            name: "Alex".into(),
+            computer: "Studio PC".into(),
+            album: "Daybreak".into(),
+            uptime: 745,
+            weather: "6°C".into(),
+            city: "Portland".into(),
+            condition: "Cloudy".into(),
+            vol: Some(78),
+            brightness: Some(52),
+            battery: Some(89),
+            disk: 512 << 30,
+            free: 188 << 30,
+            ..Default::default()
+        };
+        v.prefs = defaults();
+        v.prefs[1] = 6;
+        v.prefs[8] = 6;
+        let mut shell_sheet = Pixmap::new(1560, 1004).unwrap();
+        shell_sheet.fill(color(0x2a3644));
+        for (page, x, y) in [
+            (25, 8, 68),
+            (26, 784, 68),
+            (27, 8, 534),
+            (28, 784, 534),
+            (28, 1178, 534),
         ] {
             v.page = page;
-            v.prefs[8] = theme;
-            v.prefs[1] = 6;
-            let (img, _) = render(&v, 1.5);
-            sheet.draw_pixmap(
+            sys.light = page == 27 || x == 1178;
+            let (img, _) = shell::panel(&v, &sys, 1.);
+            shell_sheet.draw_pixmap(
                 x,
                 y,
                 img.as_ref(),
@@ -1323,17 +1379,69 @@ fn sheets() {
                 None,
             );
         }
-        sheet.save_png("Glimmer-0.4.png").unwrap();
+        sys.light = false;
+        v.page = 0;
+        let (img, _) = shell::bar(&v, &sys, 1560, 1.);
+        shell_sheet.draw_pixmap(
+            0,
+            0,
+            img.as_ref(),
+            &PixmapPaint::default(),
+            Transform::identity(),
+            None,
+        );
+        shell_sheet.save_png("Glimmer-0.5.png").unwrap();
         if std::env::var_os("GLIMMER_MOTION").is_some() {
-            v.prefs = defaults();
-            v.page = 1;
-            for i in 0..360 {
+            let folder = std::env::var("GLIMMER_MOTION").unwrap();
+            std::fs::create_dir_all(&folder).unwrap();
+            for i in 0..660 {
+                v.page = match i {
+                    0..=139 => shell::DASH,
+                    140..=399 => shell::MEDIA,
+                    400..=519 => shell::PERF,
+                    _ => shell::CTRL,
+                };
+                sys.light = (400..590).contains(&i);
                 let time = i as f32 / 60.;
                 v.pos = 74800 + (i * 1000 / 60) as i64;
                 v.phase = time * 4.4;
                 v.level = 0.61 + 0.18 * (time * 6.).sin() + 0.12 * (time * 12.).cos();
-                let (img, _) = render(&v, 1.5);
-                img.save_png(format!("../motion/{i:03}.png")).unwrap();
+                let mut frame = Pixmap::new(1440, 810).unwrap();
+                frame.fill(color(if sys.light { 0xdbcdc4 } else { 0x283644 }));
+                let (bar, _) = shell::bar(&v, &sys, 1152, 1.25);
+                let (img, _) = shell::panel(&v, &sys, 1.25);
+                let x = if v.page == shell::CTRL {
+                    1440 - img.width() as i32 - 14
+                } else {
+                    (1440 - img.width() as i32) / 2
+                };
+                let start = match v.page {
+                    25 => 0,
+                    26 => 140,
+                    27 => 400,
+                    _ => 520,
+                };
+                let up = (1. - (i - start) as f32 / 12.).clamp(0., 1.).powi(3);
+                frame.draw_pixmap(
+                    x,
+                    58 - (up * 48.) as i32,
+                    img.as_ref(),
+                    &PixmapPaint {
+                        opacity: 1. - up,
+                        ..Default::default()
+                    },
+                    Transform::identity(),
+                    None,
+                );
+                frame.draw_pixmap(
+                    0,
+                    0,
+                    bar.as_ref(),
+                    &PixmapPaint::default(),
+                    Transform::identity(),
+                    None,
+                );
+                frame.save_png(format!("{folder}/{i:03}.png")).unwrap();
             }
         }
         for n in [44, 50, 150, 256] {

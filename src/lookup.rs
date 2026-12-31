@@ -1,6 +1,6 @@
 use serde_json::Value;
 pub type Lines = Vec<(i64, String)>;
-fn encode(s: &str) -> String {
+pub fn encode(s: &str) -> String {
     let mut out = String::new();
     for b in s.bytes() {
         if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) {
@@ -53,16 +53,19 @@ pub mod network {
     pub struct Query(pub u64, pub String, pub String, pub i64);
     pub type Reply = (u64, Result<Lines, &'static str>);
     fn get(t: &str, a: &str) -> windows::core::Result<String> {
-        let client = HttpClient::new()?;
-        client.DefaultRequestHeaders()?.TryAppendWithoutValidation(
-            &HSTRING::from("User-Agent"),
-            &HSTRING::from("Glimmer/0.4 (Windows desktop lyrics)"),
-        )?;
-        let uri = Uri::CreateUri(&HSTRING::from(format!(
+        fetch(&format!(
             "https://lrclib.net/api/search?track_name={}&artist_name={}",
             encode(t),
             encode(a)
-        )))?;
+        ))
+    }
+    pub fn fetch(url: &str) -> windows::core::Result<String> {
+        let client = HttpClient::new()?;
+        client.DefaultRequestHeaders()?.TryAppendWithoutValidation(
+            &HSTRING::from("User-Agent"),
+            &HSTRING::from("Glimmer/0.5 (Windows desktop lyrics)"),
+        )?;
+        let uri = Uri::CreateUri(&HSTRING::from(url))?;
         let op = client.GetStringAsync(&uri)?;
         for _ in 0..120 {
             if op.Status()? != windows::Foundation::AsyncStatus::Started {

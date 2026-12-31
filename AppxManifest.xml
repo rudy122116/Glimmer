@@ -5,7 +5,7 @@
  xmlns:uap7="http://schemas.microsoft.com/appx/manifest/uap/windows10/7"
  xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
  IgnorableNamespaces="uap uap3 uap7 rescap">
- <Identity Name="Glimmer.LocalOverlay" Publisher="CN=GlimmerLocal" Version="0.4.0.0" ProcessorArchitecture="x64"/>
+ <Identity Name="Glimmer.LocalOverlay" Publisher="CN=GlimmerLocal" Version="0.5.0.0" ProcessorArchitecture="x64"/>
  <Properties>
   <DisplayName>Glimmer</DisplayName>
   <PublisherDisplayName>Glimmer Local</PublisherDisplayName>
@@ -17,7 +17,7 @@
  <Resources><Resource Language="en-us"/></Resources>
  <Applications>
   <Application Id="Glimmer" Executable="glimmer.exe" EntryPoint="Windows.FullTrustApplication">
-   <uap:VisualElements DisplayName="Glimmer" Description="Desktop music and focus overlay" BackgroundColor="#14141D" Square150x150Logo="assets\Logo150.png" Square44x44Logo="assets\Logo44.png"/>
+   <uap:VisualElements DisplayName="Glimmer" Description="Desktop bar with media and performance panels" BackgroundColor="#14141D" Square150x150Logo="assets\Logo150.png" Square44x44Logo="assets\Logo44.png"/>
   </Application>
  </Applications>
  <Capabilities>

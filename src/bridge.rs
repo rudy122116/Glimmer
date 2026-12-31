@@ -15,6 +15,7 @@ type Session = GlobalSystemMediaTransportControlsSession;
 #[derive(Default)]
 pub struct Song {
     pub title: String,
+    pub album: String,
     pub artist: String,
     pub playing: bool,
     pub pos: i64,
@@ -130,6 +131,7 @@ fn read(s: &Session, cache: &mut (String, Arc<Vec<u8>>)) -> Result<Song> {
     }
     let mut song = Song {
         title,
+        album: p.AlbumTitle().map(|x| x.to_string()).unwrap_or_default(),
         artist,
         playing,
         spotify: spotify(s),
