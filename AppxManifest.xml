@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Package xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+ xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+ xmlns:uap3="http://schemas.microsoft.com/appx/manifest/uap/windows10/3"
+ xmlns:uap7="http://schemas.microsoft.com/appx/manifest/uap/windows10/7"
+ xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
+ IgnorableNamespaces="uap uap3 uap7 rescap">
+ <Identity Name="Glimmer.LocalOverlay" Publisher="CN=GlimmerLocal" Version="0.4.0.0" ProcessorArchitecture="x64"/>
+ <Properties>
+  <DisplayName>Glimmer</DisplayName>
+  <PublisherDisplayName>Glimmer Local</PublisherDisplayName>
+  <Logo>assets\Logo50.png</Logo>
+ </Properties>
+ <Dependencies>
+  <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.19041.0" MaxVersionTested="10.0.22621.0"/>
+ </Dependencies>
+ <Resources><Resource Language="en-us"/></Resources>
+ <Applications>
+  <Application Id="Glimmer" Executable="glimmer.exe" EntryPoint="Windows.FullTrustApplication">
+   <uap:VisualElements DisplayName="Glimmer" Description="Desktop music and focus overlay" BackgroundColor="#14141D" Square150x150Logo="assets\Logo150.png" Square44x44Logo="assets\Logo44.png"/>
+  </Application>
+ </Applications>
+ <Capabilities>
+  <Capability Name="internetClient"/>
+  <uap3:Capability Name="userNotificationListener"/>
+  <uap7:Capability Name="globalMediaControl"/>
+  <rescap:Capability Name="runFullTrust"/>
+ </Capabilities>
+</Package>

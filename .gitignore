@@ -1,0 +1,9 @@
+/target/
+/glimmer.exe
+/screen-*.png
+/Glimmer.png
+*.lrc
+*.bundle
+*.zip
+/Glimmer-0.3.png
+/Publish-GitHub.cmd

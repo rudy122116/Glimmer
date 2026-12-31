@@ -1,0 +1,923 @@
+use crate::bridge::*;
+use crate::lookup::network::{self, Query, Reply};
+use crate::skin::{self, View};
+use std::{
+    cell::RefCell,
+    fs,
+    mem::*,
+    path::PathBuf,
+    ptr::null_mut as nil,
+    sync::mpsc::*,
+    time::{Duration, Instant},
+};
+use windows::{Win32::System::WinRT::*, UI::Notifications::Management::*};
+use windows_sys::Win32::{
+    Foundation::*,
+    Graphics::Gdi::*,
+    System::{LibraryLoader::*, SystemInformation::*},
+    UI::{
+        Controls::Dialogs::*, HiDpi::*, Input::KeyboardAndMouse::SetFocus, WindowsAndMessaging::*,
+    },
+};
+
+const WHITE: u32 = 0xfff2f5;
+fn w(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain([0]).collect()
+}
+fn data(name: &str) -> PathBuf {
+    PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default())
+        .join("Glimmer")
+        .join(name)
+}
+fn today() -> SYSTEMTIME {
+    unsafe {
+        let mut t = zeroed();
+        GetLocalTime(&mut t);
+        t
+    }
+}
+fn key(s: &Song) -> String {
+    let hash = s
+        .artist
+        .bytes()
+        .chain([0])
+        .chain(s.title.bytes())
+        .fold(14695981039346656037u64, |a, b| {
+            (a ^ b as u64).wrapping_mul(1099511628211)
+        });
+    format!("{hash:016x}.lrc")
+}
+struct App {
+    h: HWND,
+    edit: HWND,
+    dpi: i32,
+    page: i32,
+    last: i32,
+    hits: Vec<skin::Hit>,
+    hover: i32,
+    prefs: [u8; 16],
+    lookup: String,
+    revision: u64,
+    search: Sender<Query>,
+    results: Receiver<Reply>,
+    metrics: skin::Metrics,
+    monitor: Sender<bool>,
+    samples: Receiver<skin::Metrics>,
+    song: Song,
+    lines: Vec<(i64, String)>,
+    sample: Instant,
+    tx: Sender<Command>,
+    rx: Receiver<Event>,
+    history: Vec<(String, String)>,
+    seen: i64,
+    scroll: usize,
+    access: Option<windows::Foundation::IAsyncOperation<UserNotificationListenerAccessStatus>>,
+    status: String,
+    banner: Option<(Instant, String, String)>,
+    remaining: i64,
+    due: Option<Instant>,
+    preset: i64,
+    month: i32,
+    note: String,
+
+    reveal: Option<(Instant, i32)>,
+    frame: i32,
+    meter: crate::meter::Meter,
+    wave_color: u32,
+    lyric_index: i32,
+}
+thread_local! {static APP:RefCell<Option<App>>=const{RefCell::new(None)};}
+impl App {
+    fn px(&self, n: i32) -> i32 {
+        (n * self.dpi + 48) / 96
+    }
+    fn pos(&self) -> i64 {
+        (self.song.pos
+            + if self.song.playing {
+                self.sample.elapsed().as_millis() as i64
+            } else {
+                0
+            })
+        .clamp(
+            0,
+            if self.song.len > 0 {
+                self.song.len
+            } else {
+                i64::MAX
+            },
+        )
+    }
+    fn time(&self) -> i64 {
+        self.due
+            .map(|t| t.saturating_duration_since(Instant::now()).as_millis() as i64)
+            .unwrap_or(self.remaining)
+    }
+    fn size(&self) -> (i32, i32) {
+        skin::size(self.page, self.banner.is_some(), &self.prefs)
+    }
+    unsafe fn clip(&mut self) {
+        let (w, h) = self.size();
+        let (x, y) = (self.px(w), self.px(h));
+        let r = self.px(if self.page == 0 { h } else { 60 });
+        let mut inset = 0;
+        let mut bottom = y;
+        if let Some((start, from)) = self.reveal {
+            let t = (1.0 - start.elapsed().as_secs_f32() / 0.18)
+                .max(0.0)
+                .powi(3);
+            inset = ((x - from).max(0) as f32 * t / 2.) as i32;
+            bottom -= ((y - self.px(50)) as f32 * t) as i32;
+            if t == 0.0 {
+                self.reveal = None;
+            }
+        }
+        if self.reveal.is_none() {
+            KillTimer(self.h, 2);
+        }
+        let region = CreateRoundRectRgn(
+            inset,
+            if self.prefs[0] == 1 { -r } else { 0 },
+            x - inset + 1,
+            bottom + 1,
+            r,
+            r,
+        );
+        if SetWindowRgn(self.h, region, 0) == 0 {
+            DeleteObject(region);
+        }
+        InvalidateRect(self.h, nil(), 0);
+    }
+    unsafe fn layout(&mut self) {
+        self.hits.clear();
+        self.hover = 0;
+        let (width, height) = self.size();
+        let (x, y) = (self.px(width), self.px(height));
+        let notch = self.prefs[0] == 1;
+        let mut old: RECT = zeroed();
+        GetWindowRect(self.h, &mut old);
+        let mut animate = 0i32;
+        SystemParametersInfoW(
+            SPI_GETCLIENTAREAANIMATION,
+            0,
+            (&mut animate as *mut i32).cast(),
+            0,
+        );
+        self.reveal = if animate != 0 && self.page != 0 && old.bottom - old.top < self.px(100) {
+            SetTimer(self.h, 2, 15, None);
+            Some((Instant::now(), old.right - old.left))
+        } else {
+            None
+        };
+        self.clip();
+        let left = (GetSystemMetrics(SM_CXSCREEN) - x) / 2;
+        SetWindowPos(
+            self.h,
+            if self.prefs[2] == 0 {
+                HWND_TOPMOST
+            } else {
+                HWND_NOTOPMOST
+            },
+            left,
+            if notch { 0 } else { self.px(10) },
+            x,
+            y,
+            SWP_NOACTIVATE,
+        );
+        ShowWindow(self.edit, if self.page == 4 { SW_SHOW } else { SW_HIDE });
+        if self.page == 4 {
+            let (k, dx, dy) = skin::transform(&self.prefs);
+            let f = |i: f32| (k * i).round() as i32;
+            MoveWindow(
+                self.edit,
+                self.px(dx + f(36.)),
+                self.px(dy + f(125.)),
+                self.px(f(432.)),
+                self.px(f(176.)),
+                1,
+            );
+            SetFocus(self.edit);
+        } else if GetForegroundWindow() == self.h {
+            SetFocus(self.h);
+        }
+        InvalidateRect(self.h, nil(), 0);
+    }
+    fn show(&mut self, a: &str, b: &str) {
+        self.banner = Some((Instant::now() + Duration::from_secs(5), a.into(), b.into()));
+    }
+    fn push(&mut self, a: String, b: String, popup: bool) {
+        if popup && self.prefs[5] == 0 {
+            self.show(&a, &b)
+        }
+        self.history.insert(0, (a, b));
+        self.history.truncate(50);
+        self.scroll = 0;
+    }
+    unsafe fn save_note(&mut self) {
+        let mut buf = vec![0; GetWindowTextLengthW(self.edit) as usize + 1];
+        let n = GetWindowTextW(self.edit, buf.as_mut_ptr(), buf.len() as i32);
+        let s = String::from_utf16_lossy(&buf[..n as usize]);
+        if self.note != s {
+            if fs::write(data("notes.tmp"), &s)
+                .and_then(|_| fs::rename(data("notes.tmp"), data("notes.txt")))
+                .is_ok()
+            {
+                self.note = s;
+                self.status.clear()
+            } else {
+                self.status = "Save failed".into()
+            }
+        }
+    }
+    fn search_now(&mut self) {
+        self.revision += 1;
+        self.lookup.clear();
+        let s = &self.song;
+        if s.title.trim().is_empty() {
+            return;
+        }
+        if s.artist.trim().is_empty() {
+            self.lookup = "Missing artist name".into();
+            return;
+        }
+        self.lookup = "Searching LRCLIB…".into();
+        let _ = self.search.send(Query(
+            self.revision,
+            s.title.clone(),
+            s.artist.clone(),
+            s.len,
+        ));
+    }
+    unsafe fn tick(&mut self) {
+        let size = self.size();
+        let mut changed = false;
+        self.frame = (self.frame + 1) % 1200;
+        if self.page == 4 && self.frame % 4 == 0 {
+            self.save_note()
+        }
+        if self.banner.as_ref().is_some_and(|b| b.0 <= Instant::now()) {
+            self.banner = None;
+            changed = true;
+        }
+        if self.due.is_some() && self.time() == 0 {
+            self.due = None;
+            self.remaining = self.preset;
+            self.push("Timer complete".into(), "Time for a break".into(), false);
+            self.show("Timer complete", "Time for a break");
+            changed = true;
+            if self.prefs[6] == 0 {
+                windows_sys::Win32::System::Diagnostics::Debug::MessageBeep(0x40);
+            }
+        }
+        if let Some(op) = &self.access {
+            if op
+                .Status()
+                .map_or(true, |s| s != windows::Foundation::AsyncStatus::Started)
+            {
+                if op
+                    .GetResults()
+                    .is_ok_and(|s| s == UserNotificationListenerAccessStatus::Allowed)
+                {
+                    self.enable()
+                } else {
+                    self.status = "Access denied • check Windows permissions".into()
+                }
+                self.access = None;
+                changed = true;
+            }
+        }
+        while let Ok(m) = self.samples.try_recv() {
+            self.metrics = m;
+            changed |= self.page == 16;
+        }
+        while let Ok((id, res)) = self.results.try_recv() {
+            if self.revision == id {
+                changed = true;
+                match res {
+                    Ok(lines) => {
+                        self.lines = lines;
+                        self.lookup.clear()
+                    }
+                    Err(msg) => self.lookup = msg.into(),
+                }
+            }
+        }
+        while let Ok(ev) = self.rx.try_recv() {
+            match ev {
+                Event::Music(s) => {
+                    let track = s.title != self.song.title || s.artist != self.song.artist;
+                    changed |= track
+                        || self.song.playing != s.playing
+                        || !std::sync::Arc::ptr_eq(&s.art, &self.song.art) && !s.art.is_empty()
+                        || (self.page == 1 && self.song.pos != s.pos);
+                    self.song = s;
+                    self.sample = Instant::now();
+                    if track {
+                        if self.page == 24 {
+                            self.page = 1;
+                        }
+                        self.revision += 1;
+                        self.lookup.clear();
+                        if self.page == 1 {
+                            self.status.clear();
+                        }
+                        self.lines = crate::lyrics(
+                            &fs::read_to_string(data(&key(&self.song))).unwrap_or_default(),
+                        );
+                        if self.lines.is_empty() && self.prefs[14] == 0 {
+                            self.search_now();
+                        }
+                    }
+                }
+                Event::Alerts(rows) if self.prefs[3] == 1 => {
+                    let prev = self.seen;
+                    for (t, a, b) in rows {
+                        if t > prev {
+                            changed = true;
+                            self.push(a, b, prev > 0);
+                            self.seen = t;
+                        }
+                    }
+                    self.seen = self.seen.max(1);
+                }
+                Event::Disabled if self.prefs[3] == 1 => {
+                    self.prefs[3] = 0;
+                    self.status = "Register the package and allow access".into();
+                    let _ = self.tx.send(Command::Listen(false));
+                    self.save();
+                }
+                _ => {}
+            }
+        }
+        if self.size() != size {
+            self.layout()
+        }
+        if changed
+            || (matches!(self.page, 1 | 24) && self.song.playing && self.frame % 4 == 0)
+            || (self.due.is_some() && self.frame % 6 == 0)
+            || self.frame % 7 == 0 && today().wSecond <= 1
+        {
+            InvalidateRect(self.h, nil(), 0);
+        }
+    }
+    fn save(&self) {
+        let _ = fs::write(data("settings"), self.prefs);
+    }
+    fn enable(&mut self) {
+        self.prefs[3] = 1;
+        self.status.clear();
+        self.save();
+        let _ = self.tx.send(Command::Listen(true));
+    }
+    unsafe fn action(&mut self, id: i32, x: i32) {
+        if self.page == 4 {
+            self.save_note()
+        }
+        let old_page = self.page;
+        match id {
+            1..=6 | 16..=18 => {
+                self.page = id;
+                if id <= 5 || id == 16 {
+                    self.last = id
+                }
+                self.status.clear();
+                self.banner = None;
+            }
+            7 => {
+                self.page = 0;
+                self.banner = None;
+            }
+            8 => {
+                self.page = if self.banner.is_some() { 2 } else { self.last };
+                self.banner = None;
+            }
+            9 => {
+                PostQuitMessage(0);
+                return;
+            }
+            10..=13 => {
+                let _ = self.tx.send(match id {
+                    10 => Command::Back,
+                    11 => Command::Play,
+                    12 => Command::Next,
+                    _ => Command::Seek(self.song.len * (x - 84).clamp(0, 336) as i64 / 336),
+                });
+                return;
+            }
+            14 => {
+                PostMessageW(self.h, WM_APP, 0, 0);
+                return;
+            }
+            24 => self.page = 24,
+            108..=112 => {
+                let k = self.lines.partition_point(|x| x.0 <= self.pos()) as i32 - 1;
+                if let Some((ms, _)) = self.lines.get((k + id - 110) as usize) {
+                    let _ = self.tx.send(Command::Seek((*ms).max(0)));
+                }
+                return;
+            }
+            19 => {
+                self.status.clear();
+                self.search_now();
+            }
+            15 => {
+                self.revision += 1;
+                self.lookup.clear();
+                self.lines.clear();
+                let _ = fs::remove_file(data(&key(&self.song)));
+            }
+            20 => {
+                if self.prefs[3] == 1 {
+                    self.prefs[3] = 0;
+                    let _ = self.tx.send(Command::Listen(false));
+                    self.status.clear();
+                } else if self.access.is_none() {
+                    match UserNotificationListener::Current().and_then(|l| l.RequestAccessAsync()) {
+                        Ok(op) => {
+                            self.access = Some(op);
+                            self.status = "Waiting for Windows…".into()
+                        }
+                        Err(_) => self.status = "Run Register.cmd first • see README".into(),
+                    }
+                }
+            }
+            21 => {
+                self.history.clear();
+                self.scroll = 0
+            }
+            22 => self.scroll = self.scroll.saturating_sub(4),
+            23 => {
+                if self.scroll + 4 < self.history.len() {
+                    self.scroll += 4
+                }
+            }
+            30..=33 => {
+                self.preset = [5, 15, 25, 60][(id - 30) as usize] * 60000;
+                self.remaining = self.preset;
+                self.due = None
+            }
+            34 => {
+                if self.due.is_some() {
+                    self.remaining = self.time();
+                    self.due = None
+                } else {
+                    self.due = Some(Instant::now() + Duration::from_millis(self.remaining as u64))
+                }
+            }
+            35 => {
+                self.due = None;
+                self.remaining = self.preset
+            }
+            36 | 37 => {
+                self.preset =
+                    (self.preset + if id == 36 { -60000 } else { 60000 }).clamp(60000, 59940000);
+                self.due = None;
+                self.remaining = self.preset
+            }
+            50 => self.month = (self.month - 1).max(-1200),
+            51 => self.month = 0,
+            52 => self.month = (self.month + 1).min(1200),
+            80..=87 => {
+                self.prefs[8] = (id - 80) as u8;
+                self.prefs[1] = 6;
+                self.prefs[9] = 0;
+            }
+            88 => self.prefs[9] ^= 1,
+            89 => {
+                self.prefs[14] ^= 1;
+                self.revision += 1;
+                self.lookup.clear();
+                if self.prefs[14] == 0 && self.lines.is_empty() {
+                    self.search_now()
+                }
+            }
+            90..=97 => {
+                let i = ((id - 90) / 2) as usize;
+                let p = &mut self.prefs[10 + i];
+                *p = if id % 2 == 0 {
+                    p.saturating_sub(1)
+                } else {
+                    (*p + 1).min([42, 26, 24, 19][i])
+                }
+            }
+            98 | 99 | 101 => self.prefs[10..14].copy_from_slice(&match id {
+                98 => [0, 2, 0, 0],
+                99 => [18, 5, 6, 6],
+                _ => [30, 12, 16, 14],
+            }),
+            70..=76 => self.prefs[1] = (id - 70) as u8,
+            60..=67 => {
+                let i = (id - 60) as usize;
+                self.prefs[i] = (self.prefs[i] + 1) % if i == 1 { 6 } else { 2 };
+                if i == 7 {
+                    let _ = self.tx.send(Command::Prefer(self.prefs[7] == 0));
+                }
+            }
+            _ => return,
+        }
+        if (old_page == 16) != (self.page == 16) {
+            let _ = self.monitor.send(self.page == 16);
+            if self.page != 16 {
+                self.metrics = skin::Metrics::default();
+            }
+        }
+        if id >= 60 || id == 20 {
+            self.save();
+        }
+        self.layout()
+    }
+}
+
+impl App {
+    fn at(&self, x: i32, y: i32) -> i32 {
+        self.hits
+            .iter()
+            .rev()
+            .find(|&&(_, l, t, w, h)| x >= l && x < l + w && y >= t && y < t + h)
+            .map_or(0, |v| v.0)
+    }
+    fn moving(&self) -> bool {
+        self.song.playing
+            && !self.song.title.is_empty()
+            && (self.page == 1 || (self.page == 0 && self.due.is_none() && self.banner.is_none()))
+    }
+    unsafe fn highlight(&mut self) {
+        if !matches!(self.page, 1 | 24) || !self.song.playing {
+            return;
+        }
+        let pos = self.pos();
+        let k = self.lines.partition_point(|x| x.0 <= pos) as i32 - 1;
+        if k != self.lyric_index {
+            InvalidateRect(self.h, nil(), 0);
+            return;
+        }
+        let (x, y, s) = skin::active_origin(self.page, &self.prefs, self.dpi as f32 / 96.);
+        if let Some(image) = skin::active_layer(
+            self.page,
+            &self.lines,
+            k,
+            pos,
+            self.song.len,
+            s,
+            self.wave_color,
+            skin::palette(&self.prefs).1,
+        ) {
+            let dc = GetDC(self.h);
+            if !dc.is_null() {
+                Self::blit(dc, image, x, y);
+                ReleaseDC(self.h, dc);
+            }
+        }
+    }
+    unsafe fn motion(&mut self) {
+        if !self.moving() {
+            return;
+        }
+        self.meter.step();
+        let (x, y, w, h) = skin::wave_rect(self.page, &self.prefs, self.dpi as f32 / 96.);
+        let image = skin::wave(
+            w,
+            h,
+            self.meter.phase,
+            self.meter.envelope,
+            self.wave_color,
+            skin::palette(&self.prefs).0,
+        );
+        let dc = GetDC(self.h);
+        if !dc.is_null() {
+            Self::blit(dc, image, x, y);
+            ReleaseDC(self.h, dc);
+        }
+    }
+    unsafe fn draw(&mut self, d: HDC) {
+        let moving = self.moving();
+        if self.meter.toggle(moving) {
+            if moving {
+                SetTimer(self.h, 3, 16, None);
+            } else {
+                KillTimer(self.h, 3);
+            }
+        }
+        self.wave_color = skin::accent(&self.prefs, &self.song.art);
+        let timed = matches!(self.page, 1 | 24) && self.song.playing && !self.lines.is_empty();
+        if timed {
+            SetTimer(self.h, 4, 32, None);
+        } else {
+            KillTimer(self.h, 4);
+        }
+        let t = today();
+        let song = &self.song;
+        let v = View {
+            page: self.page,
+            hover: self.hover,
+            prefs: self.prefs,
+            metrics: self.metrics,
+            lookup: &self.lookup,
+            title: &song.title,
+            artist: &song.artist,
+            art: &song.art,
+            spotify: song.spotify,
+            playing: song.playing,
+            pos: self.pos(),
+            len: song.len,
+            lines: &self.lines,
+            history: &self.history,
+            scroll: self.scroll,
+            banner: self
+                .banner
+                .as_ref()
+                .map(|(_, a, b)| (a.as_str(), b.as_str())),
+            status: &self.status,
+            time: self.time(),
+            running: self.due.is_some(),
+            preset: self.preset,
+            date: (t.wYear as i32, t.wMonth as i32, t.wDay as i32),
+            month: self.month,
+            now: &format!("{:02}:{:02}", t.wHour, t.wMinute),
+            phase: self.meter.phase,
+            level: self.meter.envelope,
+        };
+        self.lyric_index = v.lines.partition_point(|x| x.0 <= v.pos) as i32 - 1;
+        let (image, hits) = skin::render(&v, self.dpi as f32 / 96.);
+        self.hits = hits;
+        Self::blit(d, image, 0, 0);
+    }
+    unsafe fn blit(d: HDC, mut image: tiny_skia::Pixmap, x: i32, y: i32) {
+        let (width, height) = (image.width() as i32, image.height() as i32);
+        for px in image.data_mut().chunks_exact_mut(4) {
+            px.swap(0, 2);
+        }
+        let mut info: BITMAPINFO = zeroed();
+        let b = &mut info.bmiHeader;
+        b.biSize = size_of::<BITMAPINFOHEADER>() as u32;
+        b.biWidth = width;
+        b.biHeight = -height;
+        b.biPlanes = 1;
+        b.biBitCount = 32;
+        StretchDIBits(
+            d,
+            x,
+            y,
+            width,
+            height,
+            0,
+            0,
+            width,
+            height,
+            image.data().as_ptr().cast(),
+            &info,
+            DIB_RGB_COLORS,
+            SRCCOPY,
+        );
+    }
+}
+unsafe fn import(h: HWND) {
+    let track = APP
+        .with(|cell| cell.borrow().as_ref().map(|a| key(&a.song)))
+        .unwrap_or_default();
+    let mut file = [0u16; 32768];
+    let mut dialog: OPENFILENAMEW = zeroed();
+    let filter = w("Timed lyrics (*.lrc)\0*.lrc\0");
+    dialog.lStructSize = size_of::<OPENFILENAMEW>() as u32;
+    dialog.hwndOwner = h;
+    dialog.lpstrFilter = filter.as_ptr();
+    dialog.lpstrFile = file.as_mut_ptr();
+    dialog.nMaxFile = file.len() as u32;
+    dialog.Flags = OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR | OFN_DONTADDTORECENT;
+    if GetOpenFileNameW(&mut dialog) != 0 {
+        let path =
+            String::from_utf16_lossy(&file[..file.iter().position(|v| *v == 0).unwrap_or(0)]);
+        let input = fs::read_to_string(path).unwrap_or_default();
+        let lines = crate::lyrics(&input);
+        APP.with(|cell| {
+            if let Some(a) = cell.borrow_mut().as_mut() {
+                if key(&a.song) != track {
+                    a.status = "Track changed • try again".into()
+                } else if lines.is_empty() {
+                    a.status = "Use a UTF-8 file with [mm:ss] tags".into()
+                } else if fs::write(data(&track), input).is_ok() {
+                    a.revision += 1;
+                    a.lookup.clear();
+                    a.lines = lines;
+                    a.status.clear()
+                } else {
+                    a.status = "Could not save lyrics".into()
+                }
+            }
+        });
+    }
+}
+unsafe extern "system" fn proc(h: HWND, m: u32, wp: usize, lp: isize) -> isize {
+    if m == WM_ERASEBKGND {
+        return 1;
+    }
+    if m == WM_APP {
+        import(h);
+        return 0;
+    }
+    let res = APP.with(|cell| {
+        let mut guard = cell.try_borrow_mut().ok()?;
+        let a = guard.as_mut()?;
+        let x = (lp as i16 as i32) * 96 / a.dpi;
+        let y = ((lp >> 16) as i16 as i32) * 96 / a.dpi;
+        let (x, y) = if a.page == 0 {
+            (x, y)
+        } else {
+            let (k, dx, dy) = skin::transform(&a.prefs);
+            (((x - dx) as f32 / k) as i32, ((y - dy) as f32 / k) as i32)
+        };
+        match m {
+            WM_PAINT => {
+                let mut ps = zeroed();
+                let dest = BeginPaint(h, &mut ps);
+                a.draw(dest);
+                EndPaint(h, &ps);
+            }
+            WM_CTLCOLOREDIT => {
+                SetTextColor(wp as HDC, WHITE);
+                let rgb = skin::palette(&a.prefs).1;
+                let bgr = rgb.swap_bytes() >> 8;
+                SetBkColor(wp as HDC, bgr);
+                SetDCBrushColor(wp as HDC, bgr);
+                return Some(GetStockObject(DC_BRUSH) as isize);
+            }
+            WM_TIMER if wp == 4 => a.highlight(),
+            WM_TIMER if wp == 3 => a.motion(),
+            WM_TIMER if wp == 2 => a.clip(),
+            WM_TIMER => a.tick(),
+            0x02A3 => {
+                a.hover = 0;
+                InvalidateRect(h, nil(), 0);
+            }
+            WM_MOUSEMOVE => {
+                use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+                    TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
+                };
+                let mut track = TRACKMOUSEEVENT {
+                    cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                    dwFlags: TME_LEAVE,
+                    hwndTrack: h,
+                    dwHoverTime: 0,
+                };
+                TrackMouseEvent(&mut track);
+                let id = a.at(x, y);
+                if a.hover != id {
+                    a.hover = id;
+                    InvalidateRect(h, nil(), 0);
+                }
+                if id > 0 {
+                    SetCursor(LoadCursorW(nil(), IDC_HAND));
+                }
+            }
+            WM_RBUTTONUP => a.action(if matches!(a.page, 6 | 17 | 18) { 7 } else { 6 }, x),
+            WM_LBUTTONUP => a.action(a.at(x, y), x),
+            WM_CLOSE => {
+                a.save_note();
+                PostQuitMessage(0);
+            }
+            _ => return None,
+        }
+        Some(0)
+    });
+    res.unwrap_or_else(|| DefWindowProcW(h, m, wp, lp))
+}
+pub unsafe fn run() {
+    let _ = RoInitialize(RO_INIT_SINGLETHREADED);
+    SetProcessDPIAware();
+    let class = w("GlimmerOverlay01");
+    if !FindWindowW(class.as_ptr(), nil()).is_null() {
+        return;
+    }
+    let instance = GetModuleHandleW(nil());
+    let wc = WNDCLASSW {
+        lpfnWndProc: Some(proc),
+        hInstance: instance,
+        lpszClassName: class.as_ptr(),
+        hCursor: LoadCursorW(nil(), IDC_ARROW),
+        ..zeroed()
+    };
+    RegisterClassW(&wc);
+    let h = CreateWindowExW(
+        WS_EX_TOOLWINDOW,
+        class.as_ptr(),
+        w("Glimmer").as_ptr(),
+        WS_POPUP | WS_CLIPCHILDREN,
+        0,
+        0,
+        1,
+        1,
+        nil(),
+        nil(),
+        instance,
+        nil(),
+    );
+    if h.is_null() {
+        return;
+    }
+    let dpi = GetDpiForWindow(h) as i32;
+    let px = |n: i32| (n * dpi + 48) / 96;
+    let _ = fs::create_dir_all(data(""));
+    let prefs = skin::decode(&fs::read(data("settings")).unwrap_or_default());
+    let (search, results) = network::start();
+    let (monitor, samples) = crate::sensors::start();
+    let note = fs::read_to_string(data("notes.txt")).unwrap_or_default();
+    let edit = CreateWindowExW(
+        0,
+        w("EDIT").as_ptr(),
+        w(&note).as_ptr(),
+        WS_CHILD | WS_VSCROLL | (ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN) as u32,
+        px(36),
+        px(125),
+        px(432),
+        px(176),
+        h,
+        nil(),
+        instance,
+        nil(),
+    );
+    let font_bytes = include_bytes!("../assets/Manrope.ttf");
+    let mut count = 0;
+    AddFontMemResourceEx(
+        font_bytes.as_ptr().cast(),
+        font_bytes.len() as u32,
+        nil(),
+        &mut count,
+    );
+    let font = CreateFontW(
+        -px(17),
+        0,
+        0,
+        0,
+        400,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        5,
+        0,
+        w("Manrope").as_ptr(),
+    );
+    SendMessageW(edit, WM_SETFONT, font as usize, 1);
+    let (tx, rx) = start();
+    let _ = tx.send(Command::Prefer(prefs[7] == 0));
+    let _ = tx.send(Command::Listen(prefs[3] == 1));
+    let mut a = App {
+        lookup: String::new(),
+        revision: 0,
+        search,
+        results,
+        monitor,
+        samples,
+        metrics: skin::Metrics::default(),
+        h,
+        edit,
+        dpi,
+        page: 0,
+        last: 1,
+        hits: vec![],
+        hover: 0,
+        prefs,
+        song: Song::default(),
+        lines: vec![],
+        sample: Instant::now(),
+        tx,
+        rx,
+        history: vec![],
+        seen: 0,
+        scroll: 0,
+        access: None,
+        status: String::new(),
+        banner: None,
+        remaining: 1500000,
+        due: None,
+        preset: 1500000,
+        month: 0,
+        note,
+
+        reveal: None,
+        frame: 0,
+        meter: crate::meter::Meter::new(),
+        wave_color: 0,
+        lyric_index: -1,
+    };
+    a.layout();
+    APP.with(|cell| *cell.borrow_mut() = Some(a));
+    ShowWindow(h, SW_SHOWNOACTIVATE);
+    SetTimer(h, 1, 150, None);
+    let mut msg: MSG = zeroed();
+    while GetMessageW(&mut msg, nil(), 0, 0) > 0 {
+        if msg.message == WM_KEYDOWN && msg.wParam == 27 {
+            APP.with(|cell| {
+                if let Some(a) = cell.borrow_mut().as_mut() {
+                    a.action(7, 0)
+                }
+            });
+            continue;
+        }
+        TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+    }
+    DestroyWindow(h);
+    DeleteObject(font);
+}
