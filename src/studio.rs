@@ -147,7 +147,7 @@ pub fn installer(
         false,
         match cfg.profile {
             1 => "Keep your existing window layout.",
-            2 => "Arrange windows automatically.",
+            2 => "Arrange windows on demand.",
             _ if cfg.dock && cfg.hide => "The dock hides the taskbar.",
             _ => "Your custom desktop layout.",
         },
@@ -174,7 +174,7 @@ pub fn installer(
         c.dim,
         true,
         false,
-        "Windows x64    /    v0.9.0",
+        "Windows x64    /    v1.0.0",
     );
     if done {
         d.boxy(547, 100, 88, 88, 44, c.accent);
@@ -403,7 +403,7 @@ fn row(d: &mut Canvas, c: &Style, y: i32, id: i32, title: &str, hint: &str, ctl:
 }
 pub(super) fn settings(d: &mut Canvas, theme: &Style, s: &System, v: &View) {
     let mut c = base();
-    if s.light || v.prefs[9] == 1 || v.prefs[1] == 6 && !s.config.wallpaper {
+    if s.light || v.prefs[9] == 1 || (v.prefs[8] != 0 || v.prefs[1] == 6) && !s.config.wallpaper {
         c = style(v, s);
     } else if s.config.wallpaper && s.color.is_some() {
         c.accent = theme.accent;
@@ -419,7 +419,7 @@ pub(super) fn settings(d: &mut Canvas, theme: &Style, s: &System, v: &View) {
         mix(c.bg, if s.light { 0xbbacab } else { 0x09181b }, 23),
     );
     brand(d, &c);
-    for (t, y) in [("DESKTOP", 100), ("PERSONALIZATION", 262), ("SYSTEM", 425)] {
+    for (t, y) in [("DESKTOP", 86), ("PERSONALIZATION", 312), ("SYSTEM", 456)] {
         d.text(23, y, 180, 11, c.dim, true, false, t);
     }
     let names = [
@@ -432,11 +432,13 @@ pub(super) fn settings(d: &mut Canvas, theme: &Style, s: &System, v: &View) {
         "Shortcuts",
         "Preferences",
         "Profiles",
+        "Pinned apps",
+        "Window behavior",
     ];
     for (i, &name) in names.iter().enumerate() {
-        let y = [119, 161, 203, 281, 323, 365, 444, 486, 528][i];
-        let id = 310 + i as i32;
-        let on = s.section == i;
+        let y = [101, 140, 218, 329, 368, 407, 470, 509, 548, 257, 179][i];
+        let id = if i == 10 { 500 } else { 310 + i as i32 };
+        let on = s.section == i || s.section == 11 && i == 1;
         d.hit(id, 11, y, 196, 38);
         if on || d.hover == id {
             d.boxy(
@@ -453,7 +455,7 @@ pub(super) fn settings(d: &mut Canvas, theme: &Style, s: &System, v: &View) {
             );
         }
         d.icon(
-            [6, 303, 305, 304, 154, 306, 307, 16, 152][i],
+            [6, 303, 305, 304, 154, 306, 307, 16, 152, 308, 154][i],
             33,
             y + 19,
             18,
@@ -470,8 +472,21 @@ pub(super) fn settings(d: &mut Canvas, theme: &Style, s: &System, v: &View) {
             name,
         );
     }
-    d.text(23, 593, 182, 12, c.dim, true, false, "GLIMMER    /    0.9");
-    d.text(258, 44, 432, 25, c.fg, true, false, names[s.section]);
+    d.text(23, 603, 182, 11, c.dim, true, false, "GLIMMER    /    1.0");
+    d.text(
+        258,
+        44,
+        432,
+        25,
+        c.fg,
+        true,
+        false,
+        if s.section == 11 {
+            "Choose windows"
+        } else {
+            names[s.section]
+        },
+    );
     d.text(
         643,
         44,
@@ -488,18 +503,6 @@ pub(super) fn settings(d: &mut Canvas, theme: &Style, s: &System, v: &View) {
     let group = |d: &mut Canvas, y, label: &str| d.text(260, y, 578, 15, c.fg, true, false, label);
     let r =
         |d: &mut Canvas, y, id, title: &str, desc: &str, ctl| row(d, &c, y, id, title, desc, ctl);
-    if s.section == 1 && f.profile == 1 {
-        group(d, 103, "Window tiling is off");
-        r(
-            d,
-            126,
-            318,
-            "Switch desktop profile",
-            "Select Tiling desktop or Full desktop to arrange windows",
-            Go("Profiles"),
-        );
-        return;
-    }
     match s.section {
         0 => {
             group(d, 103, "Top bar");
@@ -595,7 +598,7 @@ pub(super) fn settings(d: &mut Canvas, theme: &Style, s: &System, v: &View) {
                 243,
                 330,
                 "Automatic tiling",
-                "Pause to restore your original window positions",
+                "Off keeps windows where you put them until Arrange now",
                 Toggle(f.tile),
             );
             r(
@@ -624,119 +627,133 @@ pub(super) fn settings(d: &mut Canvas, theme: &Style, s: &System, v: &View) {
                     d.icon(36 + j, l + 21, 440, 18, c.fg);
                 }
             }
-            d.text(260,497,645,14,c.dim,false,false,"Ctrl + Alt + F   Float focused window             Ctrl + Alt + M   Make first tile");
-            key(
-                d,
-                &c,
-                if f.tile { 349 } else { 330 },
-                258,
-                526,
-                314,
-                46,
-                -1,
-                if f.tile {
-                    "Retile now"
+            d.text(
+                260,
+                495,
+                645,
+                14,
+                c.dim,
+                false,
+                false,
+                if s.tile_info.is_empty() {
+                    "Choose a layout, then arrange your open windows."
                 } else {
-                    "Enable tiling"
+                    &s.tile_info
                 },
-                true,
             );
+            key(d, &c, 349, 258, 526, 212, 46, -1, "Arrange now", true);
             key(
                 d,
                 &c,
-                484,
-                582,
+                501,
+                477,
                 526,
-                326,
+                212,
                 46,
                 -1,
-                "Clear floating exceptions",
+                "Restore positions",
                 false,
             );
-            if s.notice.is_empty() {
-                d.text(
-                    258,
-                    596,
-                    640,
-                    13,
-                    c.dim,
-                    false,
-                    false,
-                    &format!("{} windows tiled on your main display", s.tiles_count),
-                );
-            }
+            key(d, &c, 527, 696, 526, 212, 46, -1, "Choose windows", false);
         }
         2 => {
-            group(d, 103, "Launcher");
-            if f.profile == 3 {
-                r(
-                    d,
-                    126,
-                    336,
-                    "Show dock",
-                    "Quick launchers and running windows",
-                    Toggle(f.dock),
+            group(d, 96, "Launcher");
+            r(
+                d,
+                115,
+                336,
+                "Show dock",
+                "Show pinned launchers along the bottom",
+                Toggle(f.dock),
+            );
+            r(
+                d,
+                181,
+                335,
+                "Hide Windows taskbar",
+                "Only while the dock is visible",
+                Toggle(f.hide),
+            );
+            r(
+                d,
+                247,
+                502,
+                "Running windows",
+                "Show open windows to the right of your pins",
+                Toggle(s.personal.running),
+            );
+            r(d, 313, 337, "Spotlight", &s.shortcut(), Toggle(f.spot));
+            for (i, (id, name, value)) in [
+                (346, "Icon size", f.size as i32),
+                (503, "Spacing", s.personal.spacing),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let x = 258 + i as i32 * 328;
+                d.boxy(x, 386, 322, 62, 12, c.card);
+                d.text(x + 17, 417, 123, 15, c.fg, true, false, name);
+                d.text(
+                    x + 174,
+                    417,
+                    80,
+                    14,
+                    c.accent,
+                    true,
+                    true,
+                    &format!("{value} px"),
                 );
-                r(
-                    d,
-                    192,
-                    if f.dock { 335 } else { 336 },
-                    "Hide Windows taskbar",
-                    "Only while the dock is active",
-                    if f.dock {
-                        Toggle(f.hide)
-                    } else {
-                        Go("Enable dock")
-                    },
-                );
-                r(
-                    d,
-                    258,
-                    346,
-                    "Icon size",
-                    "Scale dock buttons independently of the bar",
-                    Step(346, format!("{} px", f.size)),
-                );
-                r(d, 324, 337, "Spotlight", s.shortcut(), Toggle(f.spot));
-                group(d, 416, "Pinned shortcuts");
-                for (i, name) in ["Search", "Explorer", "Media", "Notes", "Settings"]
-                    .iter()
-                    .enumerate()
-                {
-                    key(
-                        d,
-                        &c,
-                        460 + i as i32,
-                        258 + i as i32 * 131,
-                        443,
-                        124,
-                        44,
-                        -1,
-                        name,
-                        s.removed & (1 << i) == 0,
+                for j in 0..2 {
+                    let l = x + 144 + j * 104;
+                    d.hit(id + j, l, 394, 42, 46);
+                    d.icon(
+                        36 + j,
+                        l + 21,
+                        417,
+                        19,
+                        if d.hover == id + j { c.accent } else { c.fg },
                     );
                 }
-                d.text(
-                    260,
-                    519,
-                    644,
-                    14,
-                    c.dim,
-                    false,
-                    false,
-                    "Click to pin or unpin. Right-click a dock shortcut for more options.",
-                );
-                key(d, &c, 465, 258, 541, 205, 36, -1, "Restore all pins", false);
-            } else {
-                r(
+            }
+            d.text(275, 488, 142, 15, c.fg, true, false, "Alignment");
+            for (i, label) in ["Left", "Center", "Right"].into_iter().enumerate() {
+                key(
                     d,
-                    126,
-                    318,
-                    "Dock and Spotlight",
-                    "Available with the Full desktop profile",
-                    Go("Choose profile"),
+                    &c,
+                    505 + i as i32,
+                    432 + i as i32 * 160,
+                    467,
+                    154,
+                    42,
+                    -1,
+                    label,
+                    i == s.personal.align,
                 );
             }
+            key(
+                d,
+                &c,
+                319,
+                258,
+                531,
+                322,
+                44,
+                -1,
+                &format!("Manage pins   ·   {}", s.pins()),
+                false,
+            );
+            key(
+                d,
+                &c,
+                508,
+                586,
+                531,
+                322,
+                44,
+                37,
+                "Pin an application",
+                true,
+            );
         }
         3 => {
             group(d, 103, "Surfaces");
@@ -853,8 +870,8 @@ pub(super) fn settings(d: &mut Canvas, theme: &Style, s: &System, v: &View) {
                 d,
                 126,
                 333,
-                "Panel animations",
-                "Animate panels when Windows animation is enabled",
+                "Animations",
+                "Animate tiles, panels and dock icons",
                 Toggle(f.motion),
             );
             r(
@@ -873,61 +890,75 @@ pub(super) fn settings(d: &mut Canvas, theme: &Style, s: &System, v: &View) {
                 "Animate the album ring and mini player wave",
                 Toggle(f.clocks),
             );
+            r(
+                d,
+                324,
+                520,
+                "Transition duration",
+                "Window movement and panel fades. Set to 0 for instant.",
+                Step(520, format!("{} ms", s.personal.speed)),
+            );
         }
         6 => {
-            group(d, 103, "Keyboard shortcuts");
-            for (i, (title, keys)) in [
-                ("Settings", "Ctrl + Alt + G"),
-                ("Spotlight", s.shortcut()),
-                ("Reapply tiling", "Ctrl + Alt + T"),
-                ("Float focused window", "Ctrl + Alt + F"),
-                ("Make first tile", "Ctrl + Alt + M"),
-                ("Dismiss panel", "Esc"),
-            ]
-            .iter()
-            .enumerate()
-            {
-                let y = 126 + i as i32 * 68;
-                d.boxy(258, y, 650, 60, 12, c.card);
-                d.text(277, y + 30, 345, 15, c.fg, true, false, title);
-                let enabled = match i {
-                    1 => f.spot,
-                    2..=4 => f.tile,
-                    _ => true,
+            let recording = s.recording;
+            d.text(259,89,646,14,c.dim,false,false,if recording.is_some(){"Press a combination. Esc cancels. Use Ctrl, Alt or Win with a letter, number, Space or F1–F11."}else{"Select an action to change its shortcut. Esc closes an open panel."});
+            for (i, title) in crate::personal::ACTIONS.iter().enumerate() {
+                let id = 510 + i as i32;
+                let y = 110 + i as i32 * 52;
+                let rec = recording == Some(i);
+                d.hit(id, 258, y, 650, 48);
+                d.boxy(
+                    258,
+                    y,
+                    650,
+                    48,
+                    11,
+                    if d.hover == id || rec { c.soft } else { c.card },
+                );
+                d.text(276, y + 24, 205, 15, c.fg, true, false, title);
+                let (state, col) = if rec {
+                    ("Listening", c.accent)
+                } else if i == 1 && !f.spot {
+                    ("Spotlight off", c.dim)
+                } else if s.registered[i] {
+                    ("Active", c.accent)
+                } else {
+                    ("Unavailable", if s.light { 0xac4131 } else { 0xffb7a3 })
                 };
+                d.boxy(488, y + 21, 7, 7, 3, col);
+                d.text(504, y + 24, 114, 13, col, true, false, state);
+                let label = s.personal.keys[i].label();
                 d.text(
-                    549,
-                    y + 30,
-                    344,
+                    618,
+                    y + 24,
+                    243,
                     14,
-                    if enabled { c.accent } else { c.dim },
+                    c.fg,
                     true,
                     true,
-                    if enabled {
-                        keys
-                    } else if i == 1 {
-                        "Spotlight off"
-                    } else {
-                        "Tiling off"
-                    },
+                    if rec { "Press keys…" } else { &label },
                 );
+                d.icon(23, 883, y + 24, 16, c.dim);
             }
-            if f.spot {
-                r(
-                    d,
-                    539,
-                    485,
-                    "Request Win + Space",
-                    if s.win_space {
-                        "Registered. Disable to leave it to Windows."
-                    } else if s.prefer_alt {
-                        "Only request Ctrl + Alt + Space"
-                    } else {
-                        "Windows reserved it. Use the shortcut shown above."
-                    },
-                    Toggle(!s.prefer_alt),
-                );
-            }
+            r(
+                d,
+                479,
+                485,
+                "Also request Win + Space",
+                if !f.spot {
+                    "Enable Spotlight in Dock & Spotlight"
+                } else if s.prefer_alt {
+                    "Leave this combination to Windows"
+                } else if s.win_space {
+                    "Active alongside your Spotlight shortcut"
+                } else {
+                    "Unavailable or already assigned. Use the key above."
+                },
+                Toggle(!s.prefer_alt),
+            );
+            key(d, &c, 517, 258, 550, 212, 35, -1, "Retry keys", false);
+            key(d, &c, 519, 477, 550, 212, 35, -1, "Fix conflicts", false);
+            key(d, &c, 518, 696, 550, 212, 35, -1, "Restore defaults", false);
         }
         7 => {
             group(d, 103, "Playback and notifications");
@@ -993,13 +1024,294 @@ pub(super) fn settings(d: &mut Canvas, theme: &Style, s: &System, v: &View) {
                 );
             }
         }
+        11 => {
+            d.text(
+                260,
+                94,
+                640,
+                14,
+                c.dim,
+                false,
+                false,
+                "Click an eligible app to include or exclude it for this session.",
+            );
+            let start = s.window_page * 6;
+            for (i, (name, &state)) in s
+                .windows
+                .iter()
+                .zip(&s.choices)
+                .skip(start)
+                .take(6)
+                .enumerate()
+            {
+                let y = 120 + i as i32 * 56;
+                let id = 530 + i as i32;
+                let available = matches!(state, "Included" | "Floating" | "Restore & tile");
+                d.boxy(
+                    258,
+                    y,
+                    650,
+                    52,
+                    10,
+                    if available && d.hover == id {
+                        c.soft
+                    } else {
+                        c.card
+                    },
+                );
+                d.icon(
+                    154,
+                    286,
+                    y + 26,
+                    18,
+                    if available { c.accent } else { c.dim },
+                );
+                d.text(311, y + 26, 351, 14, c.fg, true, false, name);
+                d.text(672, y + 26, 142, 13, c.dim, false, true, state);
+                if available {
+                    d.hit(id, 258, y, 650, 52);
+                    switch(d, &c, 843, y + 26, state != "Floating");
+                }
+            }
+            if s.windows.is_empty() {
+                d.text(
+                    259,
+                    262,
+                    645,
+                    16,
+                    c.dim,
+                    false,
+                    true,
+                    "Open two resizable apps on your main display to get started.",
+                );
+            }
+            if start > 0 {
+                key(d, &c, 536, 753, 463, 46, 40, 22, "", false);
+            }
+            if s.windows.len() > 6 {
+                d.text(
+                    803,
+                    483,
+                    55,
+                    14,
+                    c.dim,
+                    true,
+                    true,
+                    &format!("{}/{}", s.window_page + 1, s.windows.len().div_ceil(6)),
+                );
+            }
+            if start + 6 < s.windows.len() {
+                key(d, &c, 537, 862, 463, 46, 40, 23, "", false);
+            }
+            key(d, &c, 349, 258, 526, 212, 46, -1, "Arrange now", true);
+            key(d, &c, 311, 477, 526, 212, 46, -1, "Layouts", false);
+            key(d, &c, 500, 696, 526, 212, 46, -1, "Window behavior", false);
+            if s.notice.is_empty() {
+                d.text(259, 597, 649, 13, c.dim, true, false, &s.tile_info);
+            }
+        }
+        9 => {
+            group(d, 95, "Built-in shortcuts");
+            for (i, name) in [
+                if f.spot { "Spotlight" } else { "Dashboard" },
+                "Explorer",
+                "Media",
+                "Notes",
+                "Settings",
+            ]
+            .iter()
+            .enumerate()
+            {
+                key(
+                    d,
+                    &c,
+                    460 + i as i32,
+                    258 + i as i32 * 131,
+                    116,
+                    124,
+                    39,
+                    -1,
+                    name,
+                    s.removed & (1 << i) == 0,
+                );
+            }
+            group(
+                d,
+                197,
+                &format!("Applications   ·   {} / 12", s.personal.apps.len()),
+            );
+            key(d, &c, 508, 718, 176, 190, 40, 37, "Pin application", true);
+            let start = s.pin_page * 5;
+            if s.personal.apps.is_empty() {
+                d.boxy(258, 233, 650, 265, 18, c.card);
+                d.icon(308, 582, 299, 38, c.accent);
+                d.text(
+                    270,
+                    351,
+                    625,
+                    18,
+                    c.fg,
+                    true,
+                    true,
+                    "Add your favorite apps",
+                );
+                d.text(
+                    270,
+                    391,
+                    625,
+                    14,
+                    c.dim,
+                    false,
+                    true,
+                    "Choose an .exe or .lnk, or right-click a running app in the dock.",
+                );
+                d.text(
+                    270,
+                    418,
+                    625,
+                    14,
+                    c.dim,
+                    false,
+                    true,
+                    "You can also pin Start menu results from Spotlight.",
+                );
+            }
+            for (i, path) in s.personal.apps.iter().enumerate().skip(start).take(5) {
+                let y = 230 + ((i - start) * 56) as i32;
+                d.boxy(258, y, 650, 52, 10, c.card);
+                d.text(
+                    270,
+                    y + 26,
+                    32,
+                    14,
+                    c.accent,
+                    true,
+                    true,
+                    &format!("{:02}", i + 1),
+                );
+                d.text(
+                    317,
+                    y + 17,
+                    380,
+                    15,
+                    c.fg,
+                    true,
+                    false,
+                    crate::personal::name(path),
+                );
+                d.text(
+                    317,
+                    y + 36,
+                    380,
+                    12,
+                    c.dim,
+                    false,
+                    false,
+                    &path.to_string_lossy(),
+                );
+                if i > 0 {
+                    key(d, &c, 620 + i as i32, 705, y + 6, 42, 40, 168, "", false);
+                }
+                if i + 1 < s.personal.apps.len() {
+                    key(d, &c, 640 + i as i32, 751, y + 6, 42, 40, 169, "", false);
+                }
+                key(
+                    d,
+                    &c,
+                    660 + i as i32,
+                    797,
+                    y + 6,
+                    99,
+                    40,
+                    -1,
+                    "Unpin",
+                    false,
+                );
+            }
+            key(
+                d,
+                &c,
+                465,
+                258,
+                529,
+                212,
+                43,
+                -1,
+                "Restore built-ins",
+                false,
+            );
+            if start > 0 {
+                key(d, &c, 522, 695, 529, 48, 43, 22, "", false);
+            }
+            if s.personal.apps.len() > 5 {
+                d.text(
+                    751,
+                    550,
+                    96,
+                    13,
+                    c.dim,
+                    true,
+                    true,
+                    &format!("{} / {}", s.pin_page + 1, s.personal.apps.len().div_ceil(5)),
+                );
+            }
+            if s.personal.apps.len() > start + 5 {
+                key(d, &c, 523, 860, 529, 48, 43, 23, "", false);
+            }
+        }
+        10 => {
+            group(d, 98, "During arrangement");
+            r(
+                d,
+                120,
+                524,
+                "Tile title bars",
+                "Show the app title and window controls above each tile",
+                Toggle(s.personal.titles),
+            );
+            r(
+                d,
+                186,
+                525,
+                "Include maximized windows",
+                "Restore them to tile only when you choose Arrange now",
+                Toggle(s.personal.include_max),
+            );
+            r(
+                d,
+                252,
+                526,
+                "Drag to float",
+                "Keep a tile out of future layouts after a manual move",
+                Toggle(s.personal.drag_free),
+            );
+            r(
+                d,
+                318,
+                484,
+                "Floating windows",
+                "Clear session exceptions and arrange again",
+                Go("Include all"),
+            );
+            r(
+                d,
+                384,
+                520,
+                "Transition duration",
+                "Also applies to panel fades. Set to 0 for instant.",
+                Step(520, format!("{} ms", s.personal.speed)),
+            );
+            key(d, &c, 311, 258, 485, 322, 46, -1, "Layout settings", false);
+            key(d, &c, 316, 586, 485, 322, 46, -1, "Edit shortcuts", false);
+            d.text(259,559,647,13,c.dim,false,false,"Native title bars are preserved. Full-screen and fixed-size apps stay outside layouts.");
+        }
         _ => {
             group(d, 103, "Choose a desktop");
             for (i, (name, desc)) in PROFILES
                 .iter()
                 .zip([
                     "Top bar with the original Windows desktop",
-                    "Top bar, automatic tiling and wallpaper colors",
+                    "Top bar, on-demand tiling and wallpaper colors",
                     "All features, Spotlight and a dock replacing the taskbar",
                 ])
                 .enumerate()
@@ -1081,7 +1393,23 @@ pub(super) fn spotlight(d: &mut Canvas, c: &Style, s: &System) {
         }
         d.icon(ic, 41, y + 23, 19, c.accent);
         d.text(66, y + 23, 390, 15, c.fg, true, false, name);
-        d.text(472, y + 23, 102, 13, c.dim, false, true, label);
+        if let Target::File(path) = kind {
+            let pinned = s.personal.find(path).is_some();
+            key(
+                d,
+                c,
+                680 + i as i32,
+                467,
+                y + 5,
+                103,
+                36,
+                -1,
+                if pinned { "Unpin" } else { "Pin to dock" },
+                pinned,
+            );
+        } else {
+            d.text(472, y + 23, 102, 13, c.dim, false, true, label);
+        }
     }
     d.text(
         24,
@@ -1091,21 +1419,25 @@ pub(super) fn spotlight(d: &mut Canvas, c: &Style, s: &System) {
         c.dim,
         false,
         true,
-        "↑  ↓   Navigate           Enter   Open           Esc   Close",
+        if s.notice.is_empty() {
+            "↑  ↓   Navigate           Enter   Open           Esc   Close"
+        } else {
+            &s.notice
+        },
     );
 }
 pub fn dock_width(s: &System) -> i32 {
-    (s.config.size as i32 + 6) * (s.pins() as i32 + s.windows.len().min(7) as i32)
+    s.stride() * (s.pins() as i32 + s.running().min(7) as i32)
         + 26
-        + if s.windows.len() > 7 { 64 } else { 0 }
+        + if s.running() > 7 { 64 } else { 0 }
 }
 pub fn shelf(v: &View, s: &System, k: f32) -> (Pixmap, Vec<Hit>) {
     let c = style(v, s);
     let w = dock_width(s);
     let h = s.config.size as i32 + 20;
     let mut d = canvas(w, h, k, &c, v.hover);
-    let stride = s.config.size as i32 + 6;
-    let more = s.windows.len() > 7;
+    let stride = s.stride();
+    let more = s.running() > 7;
     if more {
         for (id, x, icon) in [(428, 17 + s.pins() as i32 * stride, 22), (429, w - 39, 23)] {
             d.hit(id, x, 4, 30, h - 8);
@@ -1158,7 +1490,40 @@ pub fn shelf(v: &View, s: &System, k: f32) -> (Pixmap, Vec<Hit>) {
             },
         );
     }
-    if !s.windows.is_empty() && s.pins() > 0 {
+    for (i, path) in s.personal.apps.iter().enumerate() {
+        let x = 9 + (s.pins() - s.personal.apps.len() + i) as i32 * stride;
+        let lift = s.lift[12 + i];
+        let dy = (lift * 5.).round() as i32;
+        d.hit(600 + i as i32, x, 4, stride, h - 8);
+        d.boxy(
+            x + 3,
+            10 - dy,
+            stride - 6,
+            h - 20,
+            13,
+            mix(c.card, c.accent, (lift * 26.) as u32),
+        );
+        if s.pin_icons.get(i).copied().unwrap_or(0) == 0 {
+            d.text(
+                x + 3,
+                h / 2 - dy,
+                stride - 6,
+                17,
+                c.fg,
+                true,
+                true,
+                &crate::personal::name(path)
+                    .chars()
+                    .take(2)
+                    .collect::<String>()
+                    .to_uppercase(),
+            );
+        }
+    }
+    if s.running() == 0 {
+        return (d.p, d.hits);
+    }
+    if s.pins() > 0 {
         d.boxy(13 + stride * s.pins() as i32, 14, 1, h - 28, 0, c.soft);
     }
     for (i, name) in s.windows.iter().skip(s.first).take(7).enumerate() {
@@ -1208,7 +1573,7 @@ mod tests {
         let mut s = System {
             config: Config::profile(3),
             color: Some(0x55ad9e),
-            fallback: true,
+            registered: [true; 7],
             win_space: true,
             tiles_count: 3,
             windows: vec!["Files".into(), "Studio".into()],
@@ -1220,30 +1585,49 @@ mod tests {
             ..Default::default()
         };
         let export = std::env::var_os("GLIMMER_DESKTOP_PREVIEW").is_some();
-        for i in 0..9 {
+        s.tile_info = "Choose a layout, then arrange your open windows.".into();
+        s.personal.apps = ["Firefox", "Visual Studio Code", "Spotify", "File Explorer"]
+            .map(|n| std::path::PathBuf::from(format!("C:/Apps/{n}.exe")))
+            .to_vec();
+        s.choices = vec!["Included", "Floating"];
+        for i in 0..12 {
             s.section = i;
             let (img, hits) = panel(&v, &s, 1.);
             assert!(hits
                 .iter()
                 .all(|&(_, x, y, w, h)| x >= 0 && y >= 0 && x + w <= 960 && y + h <= 620));
+            if export && i == 11 {
+                img.save_png("../Glimmer-10-Windows.png").unwrap();
+            }
+            if export && matches!(i, 6 | 9 | 10) {
+                img.save_png(format!(
+                    "../Glimmer-10-{}.png",
+                    match i {
+                        6 => "Keys",
+                        9 => "Pins",
+                        _ => "Behavior",
+                    }
+                ))
+                .unwrap();
+            }
             if export && i == 1 {
-                img.save_png("../Glimmer-09-Tiling.png").unwrap();
+                img.save_png("../Glimmer-10-Tiling.png").unwrap();
             }
             if export && i == 2 {
-                img.save_png("../Glimmer-09-Dock.png").unwrap();
+                img.save_png("../Glimmer-10-Dock.png").unwrap();
             }
             if export && i == 3 {
-                img.save_png("../Glimmer-09-Appearance.png").unwrap();
+                img.save_png("../Glimmer-10-Appearance.png").unwrap();
             }
             if export && i == 0 {
-                img.save_png("../Glimmer-09-Settings.png").unwrap();
+                img.save_png("../Glimmer-10-Settings.png").unwrap();
             }
         }
         for n in 1..=3 {
             let (img, hits) = installer(Config::profile(n), 0, 1., false, false, false);
             assert_eq!(hits.len(), 6);
             if export && n == 3 {
-                img.save_png("../Glimmer-09-Setup.png").unwrap();
+                img.save_png("../Glimmer-10-Setup.png").unwrap();
             }
         }
         s.entries = vec![Entry("Files".into(), Target::Action(1))];
@@ -1252,7 +1636,7 @@ mod tests {
         assert!(panel(&v, &s, 1.).1.iter().any(|e| e.0 == 400));
         let (img, hits) = shelf(&v, &s, 1.);
         assert_eq!(img.width(), dock_width(&s) as u32);
-        assert_eq!(hits.len(), 7);
+        assert_eq!(hits.len(), s.pins() + 2);
     }
 }
 #[cfg(test)]
@@ -1303,7 +1687,10 @@ fn desktop_preview() {
     s.results = crate::config::matches(&s.entries, &s.query);
     s.selected = 1;
     let (search, hits) = panel(&v, &s, 1.);
-    assert_eq!(hits.iter().filter(|e| e.0 >= 400).count(), 7);
+    assert_eq!(
+        hits.iter().filter(|e| (400..=406).contains(&e.0)).count(),
+        7
+    );
     if std::env::var_os("GLIMMER_DESKTOP_PREVIEW").is_none() {
         return;
     }
@@ -1334,7 +1721,7 @@ fn desktop_preview() {
             Some(&mask),
         );
     }
-    d.p.save_png("../Glimmer-09-Desktop.png").unwrap();
+    d.p.save_png("../Glimmer-10-Desktop.png").unwrap();
 }
 
 // Premultiply the surface pixels for the system backdrop. Preserve foreground text.
@@ -1379,6 +1766,11 @@ pub fn tooltip(s: &System, v: &View, id: i32, k: f32) -> Pixmap {
             .windows
             .get(s.first + (id - 420) as usize)
             .map_or("Window", String::as_str),
+        600..=611 => s
+            .personal
+            .apps
+            .get((id - 600) as usize)
+            .map_or("App", |p| crate::personal::name(p)),
         428 => "Previous windows",
         429 => "More windows",
         _ => "",
@@ -1446,8 +1838,149 @@ fn pin_combinations_and_shortcuts() {
                 .all(|&(_, a, _, b, _)| a + b <= x || x + w <= a));
         }
     }
-    s.fallback = true;
+    s.registered[1] = true;
     assert_eq!(s.shortcut(), "Ctrl + Alt + Space");
     s.win_space = true;
     assert!(s.shortcut().contains("Win + Space"));
+}
+
+pub fn caption_hit(width: i32, x: i32) -> i32 {
+    if x < width - 132 || x >= width {
+        0
+    } else {
+        (x - width + 132) / 33 + 1
+    }
+}
+pub fn caption(v: &View, s: &System, title: &str, width: i32, k: f32, active: bool) -> Pixmap {
+    let c = style(v, s);
+    let mut d = canvas(width, 32, k, &c, 0);
+    d.p.fill(color(if active {
+        mix(c.card, c.accent, 13)
+    } else {
+        c.card
+    }));
+    d.boxy(10, 11, 7, 7, 3, if active { c.accent } else { c.dim });
+    d.text(26, 15, width - 162, 13, c.fg, true, false, title);
+    for (i, id) in [139, 36, 309, 15].iter().enumerate() {
+        d.icon(
+            *id,
+            width - 116 + i as i32 * 33,
+            15,
+            16,
+            if i == 3 && !s.light { 0xffb7ac } else { c.fg },
+        );
+    }
+    d.p
+}
+
+#[test]
+fn dock_apps_layout_and_pagination() {
+    let v = View {
+        prefs: defaults(),
+        page: SETTINGS,
+        ..Default::default()
+    };
+    let mut s = System {
+        config: Config::profile(3),
+        windows: (0..15).map(|i| format!("App {i}")).collect(),
+        section: 9,
+        ..Default::default()
+    };
+    s.personal.apps = (0..12)
+        .map(|i| format!("C:/Tools/Test {i}.exe").into())
+        .collect();
+    for page in 0..3 {
+        s.pin_page = page;
+        let (_, hits) = panel(&v, &s, 1.);
+        for i in 0..12 {
+            assert_eq!(hits.iter().any(|e| e.0 == 660 + i as i32), i / 5 == page);
+        }
+        assert_eq!(hits.iter().any(|e| e.0 == 522), page != 0);
+        assert_eq!(hits.iter().any(|e| e.0 == 523), page != 2);
+    }
+    for spacing in [0, 6, 20] {
+        s.personal.spacing = spacing;
+        for mask in [0, 1, 24, 31] {
+            s.removed = mask;
+            for running in [false, true] {
+                s.personal.running = running;
+                let (img, hits) = shelf(&v, &s, 1.);
+                assert_eq!(hits.len(), s.pins() + if running { 9 } else { 0 });
+                for (i, &(id, x, _, w, _)) in hits.iter().enumerate() {
+                    assert!(x >= 0 && x + w <= img.width() as i32);
+                    assert!(hits[..i]
+                        .iter()
+                        .all(|&(other, l, _, r, _)| id != other && (l + r <= x || x + w <= l)));
+                }
+                for i in 600..=611 {
+                    assert!(hits.iter().any(|e| e.0 == i));
+                }
+            }
+        }
+    }
+}
+#[test]
+fn shortcuts_picker_and_spotlight_targets() {
+    let mut v = View {
+        prefs: defaults(),
+        page: SETTINGS,
+        ..Default::default()
+    };
+    for n in 1..=3 {
+        let mut s = System {
+            config: Config::profile(n),
+            ..Default::default()
+        };
+        for (page, ids) in [
+            (1, &[349, 501, 527, 330, 480, 481, 482][..]),
+            (2, &[319, 336, 337, 502, 503, 504, 505, 506, 507, 508]),
+            (6, &[510, 511, 512, 513, 514, 515, 516, 517, 518, 519]),
+            (10, &[524, 525, 526, 520, 521, 484]),
+        ] {
+            s.section = page;
+            let (_, hits) = panel(&v, &s, 1.);
+            for &id in ids {
+                assert!(hits.iter().any(|e| e.0 == id), "missing {id}");
+            }
+        }
+        s.section = 11;
+        s.windows = vec!["One".into(), "Two".into(), "Three".into()];
+        s.choices = vec!["Included", "Minimized", "Floating"];
+        let (_, hits) = panel(&v, &s, 1.);
+        assert!(hits.iter().any(|e| e.0 == 530));
+        assert!(!hits.iter().any(|e| e.0 == 531));
+        assert!(hits.iter().any(|e| e.0 == 532));
+    }
+    v.page = SPOT;
+    let s = System {
+        entries: vec![Entry("Editor".into(), Target::File("Editor.lnk".into()))],
+        results: vec![0],
+        ..Default::default()
+    };
+    let (_, hits) = panel(&v, &s, 1.);
+    let at = |x| {
+        hits.iter()
+            .rev()
+            .find(|&&(_, l, t, w, h)| x >= l && x < l + w && 115 >= t && 115 < t + h)
+            .unwrap()
+            .0
+    };
+    assert_eq!(at(300), 400);
+    assert_eq!(at(520), 680);
+}
+#[test]
+fn title_controls() {
+    let v = View {
+        prefs: defaults(),
+        ..Default::default()
+    };
+    let s = System::default();
+    for width in [190, 400, 1280] {
+        assert_eq!(caption_hit(width, 34), 0);
+        for i in 0..4 {
+            assert_eq!(caption_hit(width, width - 116 + i * 33), i + 1);
+        }
+        let img = caption(&v, &s, "Files", width, 1.5, true);
+        assert_eq!(img.height(), 48);
+    }
 }

@@ -15,10 +15,18 @@ pub const CITY: i32 = 29;
 pub const H: i32 = 446;
 #[derive(Default)]
 pub struct System {
+    pub personal: crate::personal::Personal,
+    pub registered: [bool; 7],
+    pub recording: Option<usize>,
+    pub pin_page: usize,
+    pub pin_icons: Vec<usize>,
+    pub tile_info: String,
+    pub window_page: usize,
+    pub choices: Vec<&'static str>,
     pub removed: u8,
     pub solo: bool,
     pub win_space: bool,
-    pub fallback: bool,
+
     pub prefer_alt: bool,
     pub track_ms: i32,
     pub calibrating: bool,
@@ -35,7 +43,7 @@ pub struct System {
     pub icons: Vec<usize>,
     pub first: usize,
     pub active: Option<usize>,
-    pub lift: [f32; 12],
+    pub lift: [f32; 24],
     pub layout: crate::features::Layout,
     pub clips: crate::features::Clips,
     pub network: String,
@@ -63,18 +71,28 @@ pub struct System {
 }
 impl System {
     pub fn pins(&self) -> usize {
-        5 - (self.removed & 31).count_ones() as usize
+        self.personal.apps.len() + 5 - (self.removed & 31).count_ones() as usize
     }
     pub fn timing(&self) -> i32 {
         self.layout.offset + self.track_ms
     }
-    pub fn shortcut(&self) -> &'static str {
-        match (self.win_space, self.fallback) {
-            (true, true) => "Win + Space  /  Ctrl + Alt + Space",
-            (true, false) => "Win + Space",
-            (false, true) => "Ctrl + Alt + Space",
-            _ if self.config.spot => "Shortcut unavailable",
-            _ => "Spotlight off",
+    pub fn stride(&self) -> i32 {
+        self.config.size as i32 + self.personal.spacing
+    }
+    pub fn running(&self) -> usize {
+        if self.personal.running {
+            self.windows.len()
+        } else {
+            0
+        }
+    }
+    pub fn shortcut(&self) -> String {
+        match (self.win_space, self.registered[1]) {
+            (true, true) => format!("{}  /  Win + Space", self.personal.keys[1].label()),
+            (true, false) => "Win + Space".into(),
+            (false, true) => self.personal.keys[1].label(),
+            _ if self.config.spot => "Shortcut unavailable".into(),
+            _ => "Spotlight off".into(),
         }
     }
 }

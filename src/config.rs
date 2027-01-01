@@ -30,7 +30,7 @@ impl Config {
         let profile = n.clamp(1, 3);
         Self {
             profile,
-            tile: profile >= 2,
+            tile: false,
             wallpaper: profile >= 2,
             glass: false,
             motion: true,
@@ -47,7 +47,7 @@ impl Config {
             frames: profile >= 2,
         }
     }
-    pub fn bytes(self) -> [u8; 16] {
+    pub fn bytes(self) -> [u8; 17] {
         [
             self.profile,
             self.tile as _,
@@ -65,21 +65,22 @@ impl Config {
             self.size,
             self.clocks as _,
             self.frames as _,
+            1, // v1.0 makes automatic arrangement opt-in
         ]
     }
     pub fn load(b: &[u8]) -> Self {
-        if b.len() != 16 || !(1..=3).contains(&b[0]) {
+        if !matches!(b.len(), 16 | 17) || !(1..=3).contains(&b[0]) {
             return Self::default();
         }
         let mut c = Self::profile(b[0]);
-        c.tile &= b[1] == 1;
+        c.tile = b.get(16) == Some(&1) && b[1] == 1;
         c.wallpaper = b[2] == 1;
         c.glass = b[3] == 1;
         c.motion = b[4] == 1;
         c.low = b[5] == 1;
-        c.hide &= b[6] == 1;
-        c.dock &= b[7] == 1;
-        c.spot &= b[8] == 1;
+        c.hide = b[6] == 1;
+        c.dock = b[7] == 1;
+        c.spot = b[8] == 1;
         c.gap = b[9].min(40);
         c.pad = b[10].min(60);
         c.split = b[11].clamp(35, 75);
@@ -115,7 +116,7 @@ impl Config {
                 c.low = self.low;
                 *self = c;
             }
-            330 if self.profile >= 2 => self.tile ^= true,
+            330 => self.tile ^= true,
             331 => {
                 self.wallpaper ^= true;
                 if !self.wallpaper {
@@ -125,9 +126,9 @@ impl Config {
             332 => self.glass ^= true,
             333 => self.motion ^= true,
             334 => self.low ^= true,
-            335 if self.profile == 3 => self.hide ^= true,
-            336 if self.profile == 3 => self.dock ^= true,
-            337 if self.profile == 3 => self.spot ^= true,
+            335 => self.hide ^= true,
+            336 => self.dock ^= true,
+            337 => self.spot ^= true,
             338 => {
                 self.frames ^= true;
                 if self.frames {
@@ -232,7 +233,7 @@ mod tests {
         for n in 1..=3 {
             let c = Config::profile(n);
             assert_eq!(c, Config::load(&c.bytes()));
-            assert_eq!(c.tile, n > 1);
+            assert!(!c.tile);
             assert_eq!(c.dock && c.hide && c.spot, n == 3);
         }
         assert_eq!(Config::load(&[]), Config::profile(1));
@@ -317,4 +318,70 @@ fn reselect_preserves_edits() {
     c.change(322);
     assert_eq!(c.gap, copy.gap);
     assert_eq!(c.size, copy.size);
+}
+
+// Interpolate all four edges from a single clock so adjacent tiles settle together.
+impl Area {
+    pub fn tween(self, to: Self, t: f32) -> Self {
+        let at = |a: i32, b: i32| a + ((b - a) as f32 * t.clamp(0., 1.)).round() as i32;
+        let x = at(self.0, to.0);
+        let y = at(self.1, to.1);
+        Self(
+            x,
+            y,
+            at(self.0 + self.2, to.0 + to.2) - x,
+            at(self.1 + self.3, to.1 + to.3) - y,
+        )
+    }
+}
+pub fn transition(ms: f32, duration: i32) -> f32 {
+    if duration <= 0 {
+        1.
+    } else {
+        ease(ms * 180. / duration as f32)
+    }
+}
+pub fn plan(c: Config, area: Area, count: usize, dpi: i32, titles: bool) -> Vec<Area> {
+    let caption = if titles { (32 * dpi + 48) / 96 } else { 0 };
+    let mut out = tiles(c, area, count, dpi);
+    if out.iter().any(|a| a.3 - caption < 120 * dpi / 96) {
+        if c.layout != 1 {
+            return plan(Config { layout: 1, ..c }, area, count, dpi, titles);
+        }
+        return vec![];
+    }
+    for a in &mut out {
+        a.1 += caption;
+        a.3 -= caption;
+    }
+    out
+}
+#[test]
+fn old_profiles_open_in_manual_mode() {
+    let mut c = Config::profile(1);
+    for id in [330, 335, 336, 337] {
+        c.change(id);
+    }
+    assert!(c.tile && c.spot && c.dock && c.hide);
+    assert_eq!(Config::load(&c.bytes()), c);
+    assert!(!Config::load(&c.bytes()[..16]).tile);
+}
+#[test]
+fn smooth_geometry() {
+    let a = Area(4, 22, 510, 400);
+    let b = Area(330, 44, 732, 390);
+    assert_eq!(a.tween(b, transition(0., 180)), a);
+    assert_eq!(a.tween(b, transition(200., 180)), b);
+    assert_eq!(a.tween(b, transition(0., 0)), b);
+    for dpi in [96, 120, 144, 192] {
+        let c = Config::default();
+        let area = Area(0, 40, 1920, 920);
+        let plain = plan(c, area, 2, dpi, false);
+        let decorated = plan(c, area, 2, dpi, true);
+        assert_eq!(decorated.len(), 2);
+        for (x, y) in plain.iter().zip(decorated) {
+            assert_eq!(x.1 + x.3, y.1 + y.3);
+            assert_eq!(y.1 - x.1, 32 * dpi / 96);
+        }
+    }
 }

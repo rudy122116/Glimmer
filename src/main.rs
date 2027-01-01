@@ -10,6 +10,7 @@ mod features;
 mod lookup;
 #[cfg(windows)]
 mod meter;
+mod personal;
 #[cfg(windows)]
 mod sensors;
 #[cfg(windows)]
