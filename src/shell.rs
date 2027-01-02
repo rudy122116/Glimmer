@@ -6,7 +6,7 @@ pub mod studio;
 pub use studio::{SETTINGS, SPOT};
 pub const POWER: i32 = 156;
 pub const CLIPS: i32 = 157;
-pub const CUSTOM: i32 = 158;
+pub const WIDGETS: i32 = 311;
 pub const DASH: i32 = 25;
 pub const MEDIA: i32 = 26;
 pub const PERF: i32 = 27;
@@ -14,7 +14,26 @@ pub const CTRL: i32 = 28;
 pub const CITY: i32 = 29;
 pub const H: i32 = 446;
 #[derive(Default)]
+pub struct Motion {
+    pub id: i32,
+    pub from: i32,
+    pub amount: f32,
+}
+impl Motion {
+    pub fn progress(&self, id: i32) -> f32 {
+        if id == self.id {
+            self.amount
+        } else {
+            1.
+        }
+    }
+    pub fn offset(&self, id: i32, distance: i32) -> i32 {
+        (distance as f32 * (1. - self.progress(id))).round() as i32
+    }
+}
+#[derive(Default)]
 pub struct System {
+    pub motion: Motion,
     pub personal: crate::personal::Personal,
     pub registered: [bool; 4],
     pub recording: Option<usize>,
@@ -26,6 +45,10 @@ pub struct System {
     pub notice: String,
     pub entries: Vec<crate::config::Entry>,
     pub scope: usize,
+    pub catalog: usize,
+    pub files: Option<Vec<std::path::PathBuf>>,
+    pub translation: Option<Result<String, String>>,
+    pub icons: std::collections::HashMap<std::path::PathBuf, usize>,
     pub query: String,
     pub results: Vec<usize>,
     pub selected: usize,
@@ -68,7 +91,7 @@ pub fn extent(page: i32) -> (i32, i32) {
         SETTINGS => (960, 620),
         SPOT => (600, 490),
         CTRL => (366, 496),
-        CUSTOM => (768, 496),
+
         CLIPS => (484, 480),
         POWER => (960, 660),
         CITY => (400, 250),
@@ -259,6 +282,13 @@ pub fn bar(v: &View, sys: &System, w: i32, k: f32) -> (Pixmap, Vec<Hit>) {
     let mut d = canvas(w, h, k, &c, v.hover);
     let y = h / 2;
     let mid = w / 2;
+    let highlight = |id, base| {
+        if v.page == id {
+            c.soft
+        } else {
+            mix(base, c.soft, (100. * sys.motion.progress(999)) as u32)
+        }
+    };
     let cfg = &sys.layout;
     let show_date = cfg.date && w >= 740;
     let time_w = 76 + if cfg.seconds { 24 } else { 0 } + if cfg.twelve { 30 } else { 0 };
@@ -267,28 +297,10 @@ pub fn bar(v: &View, sys: &System, w: i32, k: f32) -> (Pixmap, Vec<Hit>) {
     d.boxy(0, h - 1, w, 1, 0, mix(c.bg, c.fg, 10));
     d.hit(POWER, 0, 0, 48, h);
     if v.hover == POWER {
-        d.boxy(5, 3, 38, h - 6, 13, c.soft);
+        d.boxy(5, 3, 38, h - 6, 13, highlight(POWER, c.bg));
     }
     d.icon(0, 24, y, 23, c.accent);
-    let search = if w >= 850 { 122 } else { 38 };
-    d.hit(SPOT, 48, 0, search, h);
-    d.boxy(
-        48,
-        y - 14,
-        search,
-        28,
-        14,
-        if v.hover == SPOT || v.page == SPOT {
-            c.soft
-        } else {
-            c.card
-        },
-    );
-    d.icon(305, 67, y, 17, c.accent);
-    if search > 40 {
-        d.text(83, y, 82, 13, c.fg, true, false, "Spotlight");
-    }
-    let start = 56 + search;
+    let start = 50;
     let space = l - start - 10;
     if cfg.media && space >= 58 {
         let end = space.min(176 + v.prefs[10] as i32 * 6);
@@ -336,7 +348,7 @@ pub fn bar(v: &View, sys: &System, w: i32, k: f32) -> (Pixmap, Vec<Hit>) {
             28,
             14,
             if v.hover == DASH || v.page == DASH {
-                c.soft
+                highlight(DASH, if cfg.chips { c.card } else { c.bg })
             } else {
                 c.card
             },
@@ -429,7 +441,11 @@ pub fn bar(v: &View, sys: &System, w: i32, k: f32) -> (Pixmap, Vec<Hit>) {
                 ww - 4,
                 28,
                 14,
-                if hot { c.soft } else { c.card },
+                if hot {
+                    highlight(id, if cfg.chips && ww > base { c.card } else { c.bg })
+                } else {
+                    c.card
+                },
             );
         }
         d.icon(
@@ -1019,7 +1035,7 @@ fn controls(d: &mut Canvas, c: &Style, v: &View, s: &System) {
         "Clipboard",
         s.clips.enabled,
     );
-    key(d, c, CUSTOM, 16, 405, 162, 49, 152, "Top bar", false);
+    key(d, c, SETTINGS, 16, 405, 162, 49, 152, "Settings", false);
     key(
         d,
         c,
@@ -1071,8 +1087,6 @@ pub fn panel(v: &View, sys: &System, k: f32) -> (Pixmap, Vec<Hit>) {
         studio::settings(&mut d, &c, sys, v);
     } else if v.page == SPOT {
         studio::spotlight(&mut d, &c, sys);
-    } else if v.page == CUSTOM {
-        panels::custom(&mut d, &c, sys);
     } else if v.page == CLIPS {
         panels::clipboard(&mut d, &c, sys);
     } else if v.page == CTRL {
@@ -1139,7 +1153,14 @@ pub fn panel(v: &View, sys: &System, k: f32) -> (Pixmap, Vec<Hit>) {
             d.icon(ic, x + 105, 20, 17, ink);
             d.text(x, 43, 210, 14, ink, true, true, label);
             if on {
-                d.boxy(x + 44, 59, 122, 3, 2, ink);
+                d.boxy(
+                    x + 44 + sys.motion.offset(id, (sys.motion.from - id) * 210),
+                    59,
+                    122,
+                    3,
+                    2,
+                    ink,
+                );
             }
         }
         key(&mut d, &c, SETTINGS, 659, 13, 39, 37, 6, "", false);
@@ -1164,7 +1185,7 @@ mod tests {
             ..Default::default()
         };
         let mut sys = System::default();
-        for page in [DASH, MEDIA, PERF, CTRL, CITY, CUSTOM, CLIPS, POWER] {
+        for page in [DASH, MEDIA, PERF, CTRL, CITY, SETTINGS, CLIPS, POWER] {
             v.page = page;
             for k in [0.75, 1., 1.25, 1.5, 2.] {
                 sys.light = k > 1.;

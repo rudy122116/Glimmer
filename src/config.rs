@@ -88,6 +88,11 @@ pub enum Target {
     Action(i32),
     File(PathBuf),
     Window(isize),
+    Document(PathBuf),
+    Link(String),
+    Copy(String),
+    Translate(String),
+    Hint,
 }
 #[derive(Clone, Debug)]
 pub struct Entry(pub String, pub Target);
@@ -105,6 +110,7 @@ pub fn matches(entries: &[Entry], query: &str, scope: usize) -> Vec<usize> {
                         Target::File(_) => 1,
                         Target::Window(_) => 2,
                         Target::Action(_) => 3,
+                        _ => 4,
                     }
             {
                 return None;
@@ -171,7 +177,7 @@ fn search_actions_keep_their_targets() {
 
 pub fn ease(ms: f32) -> f32 {
     let t = (ms / 180.).clamp(0., 1.);
-    t * t * (3. - 2. * t)
+    1. - (1. - t).powi(4)
 }
 #[test]
 fn motion_endpoints() {

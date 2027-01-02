@@ -8,9 +8,7 @@ use crate::{
 };
 use crate::{
     desktop,
-    skin::shell::{
-        self, studio, CITY, CLIPS, CTRL, CUSTOM, DASH, MEDIA, PERF, POWER, SETTINGS, SPOT,
-    },
+    skin::shell::{self, studio, CITY, CLIPS, CTRL, DASH, MEDIA, PERF, POWER, SETTINGS, SPOT},
 };
 use std::{
     cell::RefCell,
@@ -64,6 +62,7 @@ fn key(s: &Song) -> String {
     format!("{hash:016x}.lrc")
 }
 struct App {
+    jobs: wm::Jobs,
     manager: wm::Manager,
     colors: Receiver<Option<u32>>,
     color_tx: Sender<bool>,
@@ -117,6 +116,8 @@ struct App {
     month: i32,
     note: String,
 
+    tween: Option<Instant>,
+    rise: i32,
     reveal: Option<Instant>,
     frame: i32,
     meter: crate::meter::Meter,
@@ -160,10 +161,7 @@ impl App {
         self.prefs[15] == 0
     }
     fn wide(&self) -> bool {
-        matches!(
-            self.page,
-            DASH..=CITY | POWER | CLIPS | CUSTOM | SETTINGS | SPOT
-        )
+        matches!(self.page, DASH..=CITY | POWER | CLIPS | SETTINGS | SPOT)
     }
     fn scale(&self) -> f32 {
         if self.page == POWER {
@@ -219,8 +217,78 @@ impl App {
 
         skin::size(self.page, self.banner.is_some(), &self.prefs)
     }
+    unsafe fn begin_tween(&mut self, id: i32, from: i32) {
+        if !self.system.config.motion || self.system.personal.speed == 0 {
+            return;
+        }
+        let mut enabled = 0i32;
+        SystemParametersInfoW(
+            SPI_GETCLIENTAREAANIMATION,
+            0,
+            (&mut enabled as *mut i32).cast(),
+            0,
+        );
+        if enabled == 0 {
+            return;
+        }
+        if self.tween.is_none()
+            && SetTimer(
+                self.h,
+                6,
+                if self.system.config.low { 30 } else { 15 },
+                None,
+            ) == 0
+        {
+            return;
+        }
+        self.tween = Some(Instant::now());
+        self.system.motion = shell::Motion {
+            id,
+            from,
+            amount: 0.,
+        };
+    }
+    unsafe fn animate_controls(&mut self) {
+        let Some(start) = self.tween else { return };
+        let bar = self.system.motion.id == 999;
+        let v = config::transition(
+            start.elapsed().as_secs_f32() * 1000.,
+            self.system.personal.speed,
+        );
+        if v >= 1. || !self.system.config.motion {
+            KillTimer(self.h, 6);
+            self.tween = None;
+            self.system.motion = shell::Motion::default();
+        } else {
+            self.system.motion.amount = v;
+        }
+        let target = if bar { self.appbar.hwnd } else { self.h };
+        if !target.is_null() && IsWindowVisible(target) != 0 {
+            InvalidateRect(target, nil(), 0);
+        }
+    }
+    unsafe fn lift_to(&mut self, offset: i32) {
+        if self.rise == offset {
+            return;
+        }
+        let mut rect: RECT = zeroed();
+        if GetWindowRect(self.h, &mut rect) != 0
+            && SetWindowPos(
+                self.h,
+                nil(),
+                rect.left,
+                rect.top + offset - self.rise,
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+            ) != 0
+        {
+            self.rise = offset;
+        }
+    }
     unsafe fn finish_fade(&mut self) {
         if self.reveal.take().is_some() {
+            self.lift_to(0);
             KillTimer(self.h, 2);
             SetLayeredWindowAttributes(self.h, 0, 255, LWA_ALPHA);
             SetWindowLongW(
@@ -240,6 +308,7 @@ impl App {
             if v >= 1. {
                 self.finish_fade();
             } else {
+                self.lift_to((self.px(12) as f32 * (1. - v)).round() as i32);
                 SetLayeredWindowAttributes(self.h, 0, 10 + (245. * v) as u8, LWA_ALPHA);
             }
         }
@@ -352,6 +421,7 @@ impl App {
             );
         }
         self.clip();
+        self.rise = 0;
         let left = if matches!(self.page, CTRL | CLIPS) {
             GetSystemMetrics(SM_CXSCREEN) - x - self.px(10)
         } else {
@@ -378,6 +448,9 @@ impl App {
             y,
             SWP_NOACTIVATE,
         );
+        if self.reveal.is_some() {
+            self.lift_to(self.px(12));
+        }
         ShowWindow(self.h, SW_SHOWNOACTIVATE);
         if self.page != 0 {
             SetForegroundWindow(self.h);
@@ -459,6 +532,9 @@ impl App {
         ));
     }
     unsafe fn tick(&mut self) {
+        if self.jobs.poll(&mut self.system) && self.page == SPOT {
+            InvalidateRect(self.h, nil(), 0);
+        }
         if self.system.recording.is_some() && GetForegroundWindow() != self.h {
             self.system.recording = None;
             InvalidateRect(self.h, nil(), 0);
@@ -788,14 +864,25 @@ impl App {
             self.save_note()
         }
         let old_page = self.page;
+        if old_page == SETTINGS && matches!(id, 310..=317) {
+            self.begin_tween(id, self.system.section as i32);
+        } else if matches!(old_page, DASH..=PERF) && matches!(id, DASH..=PERF) {
+            self.begin_tween(id, old_page);
+        } else if old_page == SETTINGS
+            && matches!(id,200..=209|230..=236|62|65..=67|89|155|331..=334|338|339)
+        {
+            self.begin_tween(id, 0);
+        }
         self.system.recording = None;
         match id {
-            DASH..=CITY | POWER | CUSTOM | CLIPS | SETTINGS | SPOT => {
+            DASH..=CITY | POWER | CLIPS | SETTINGS | SPOT => {
                 if id == SPOT {
                     self.manager.sync(&mut self.system, true);
                     self.system.notice.clear();
                     self.system.scope = 0;
                     self.system.query.clear();
+                    self.system.files = None;
+                    self.system.translation = None;
                     self.manager.results(&mut self.system);
                 }
 
@@ -864,10 +951,23 @@ impl App {
                 InvalidateRect(self.h, nil(), 0);
                 return;
             }
+            522 if self.page == SETTINGS => {
+                self.begin_tween(522, 0);
+                self.system.notice = if self.tween.is_some() {
+                    String::new()
+                } else {
+                    "Enable animations in Glimmer and Windows and choose a duration above zero."
+                        .into()
+                };
+                InvalidateRect(self.h, nil(), 0);
+                return;
+            }
             520 | 521 => {
                 let p = &mut self.system.personal;
                 p.speed = (p.speed + if id == 520 { -20 } else { 20 }).clamp(0, 400);
                 self.save_personal();
+                self.system.notice.clear();
+                self.begin_tween(522, 0);
                 InvalidateRect(self.h, nil(), 0);
                 return;
             }
@@ -885,12 +985,13 @@ impl App {
                 InvalidateRect(self.h, nil(), 0);
                 return;
             }
-            310 | 313..=317 => {
+            310..=317 => {
                 self.system.section = (id - 310) as usize;
                 self.system.notice.clear();
                 self.page = SETTINGS;
             }
             331..=334 | 338 | 339 => {
+                self.system.notice.clear();
                 self.system.config.change(id);
                 if fs::write(data("desktop.bin"), self.system.config.bytes()).is_err() {
                     self.system.notice = "Could not save preferences.".into();
@@ -908,11 +1009,9 @@ impl App {
                     self.finish_fade();
                 }
             }
-            550..=553 if self.page == SPOT => {
+            550..=554 if self.page == SPOT => {
                 self.system.scope = (id - 550) as usize;
-                self.system.results =
-                    config::matches(&self.system.entries, &self.system.query, self.system.scope);
-                self.system.selected = 0;
+                self.jobs.query(&mut self.system);
                 InvalidateRect(self.h, nil(), 0);
                 return;
             }
@@ -926,6 +1025,36 @@ impl App {
                     let target = entry.1.clone();
                     match target {
                         Target::Action(a) => self.action(a, 0),
+                        Target::Copy(text) => {
+                            self.system.notice = if actions::copy(self.h, &text) {
+                                "Copied to clipboard"
+                            } else {
+                                "Clipboard busy"
+                            }
+                            .into();
+                            InvalidateRect(self.h, nil(), 0);
+                        }
+                        Target::Hint => {}
+                        Target::Translate(url) => {
+                            self.jobs.translate(&mut self.system, url);
+                            InvalidateRect(self.h, nil(), 0);
+                        }
+                        Target::Link(url) => {
+                            if wm::browse(&url) {
+                                self.action(7, 0)
+                            } else {
+                                self.system.notice = "Could not open your browser.".into();
+                                InvalidateRect(self.h, nil(), 0);
+                            }
+                        }
+                        Target::Document(path) => {
+                            if wm::reveal(&path) {
+                                self.action(7, 0)
+                            } else {
+                                self.system.notice = "File unavailable".into();
+                                InvalidateRect(self.h, nil(), 0);
+                            }
+                        }
                         other => {
                             self.action(7, 0);
                             wm::open(other);
@@ -1004,9 +1133,14 @@ impl App {
                     _ => {}
                 }
             }
-            200..=242 if matches!(self.page, CUSTOM | SETTINGS) => {
+            200..=242 if self.page == SETTINGS => {
                 self.system.layout.change(id);
-                let _ = fs::write(data("layout.bin"), self.system.layout.encode());
+                self.system.notice =
+                    if fs::write(data("layout.bin"), self.system.layout.encode()).is_err() {
+                        "Applied for this session. Could not save the bar layout.".into()
+                    } else {
+                        String::new()
+                    };
             }
             155 => {
                 self.prefs[4] ^= 1;
@@ -1208,6 +1342,14 @@ impl App {
                 }
             }
             _ => return,
+        }
+        if old_page == SPOT && self.page != SPOT {
+            self.jobs.cancel();
+            self.system.query.clear();
+            self.system.entries.clear();
+            self.system.results.clear();
+            self.system.files = None;
+            self.system.translation = None;
         }
         if self.page != MEDIA {
             self.system.calibrating = false;
@@ -1454,6 +1596,10 @@ impl App {
             }
             self.hits = hits;
             Self::blit(d, img, 0, 0);
+            if self.page == SPOT {
+                let k = self.scale();
+                self.jobs.paint(&mut self.system, d, k);
+            }
             return;
         }
 
@@ -1551,6 +1697,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: usize, lp: isize) -> isize {
         let y = ((lp >> 16) as i16 as i32) * 96 / a.dpi;
         let bar = h == a.appbar.hwnd;
         if a.page == SPOT && !bar {
+            let prev = a.system.selected;
             if m == WM_MOUSEWHEEL {
                 let end = a.system.results.len().saturating_sub(1);
                 a.system.selected = if (wp >> 16) as i16 > 0 {
@@ -1558,22 +1705,33 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: usize, lp: isize) -> isize {
                 } else {
                     (a.system.selected + 1).min(end)
                 };
+                if prev != a.system.selected && a.page == SPOT && prev / 7 == a.system.selected / 7
+                {
+                    a.begin_tween(600, (prev % 7) as i32);
+                }
                 InvalidateRect(h, nil(), 0);
                 return Some(0);
             }
             if m == WM_CHAR {
-                if wp == 8 {
+                if wp == 22 {
+                    if let Ok(Some(txt)) = actions::read(h) {
+                        let remaining = 256usize.saturating_sub(a.system.query.chars().count());
+                        a.system
+                            .query
+                            .extend(txt.chars().filter(|ch| !ch.is_control()).take(remaining));
+                    }
+                } else if wp == 21 {
+                    a.system.query.clear();
+                } else if wp == 8 {
                     a.system.query.pop();
                 } else if let Some(ch) = char::from_u32(wp as u32).filter(|ch| !ch.is_control()) {
-                    if a.system.query.len() < 128 {
+                    if a.system.query.chars().count() < 256 {
                         a.system.query.push(ch);
                     }
                 } else {
                     return Some(0);
                 }
-                a.system.results =
-                    config::matches(&a.system.entries, &a.system.query, a.system.scope);
-                a.system.selected = 0;
+                a.jobs.query(&mut a.system);
                 InvalidateRect(h, nil(), 0);
                 return Some(0);
             }
@@ -1581,7 +1739,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: usize, lp: isize) -> isize {
                 let count = a.system.results.len().max(1);
                 match wp {
                     9 => a.action(
-                        550 + ((a.system.scope + if GetKeyState(16) < 0 { 3 } else { 1 }) % 4)
+                        550 + ((a.system.scope + if GetKeyState(16) < 0 { 4 } else { 1 }) % 5)
                             as i32,
                         0,
                     ),
@@ -1593,6 +1751,10 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: usize, lp: isize) -> isize {
                     40 => a.system.selected = (a.system.selected + 1) % count,
                     13 => a.action(400 + (a.system.selected % 7) as i32, 0),
                     _ => return None,
+                }
+                if prev != a.system.selected && a.page == SPOT && prev / 7 == a.system.selected / 7
+                {
+                    a.begin_tween(600, (prev % 7) as i32);
                 }
                 InvalidateRect(h, nil(), 0);
                 return Some(0);
@@ -1686,6 +1848,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: usize, lp: isize) -> isize {
                     }
                 }
             }
+            WM_TIMER if wp == 6 => a.animate_controls(),
             WM_TIMER if wp == 4 => a.highlight(),
             WM_TIMER if wp == 3 => a.motion(),
             WM_TIMER if wp == 2 => a.fade(),
@@ -1717,6 +1880,9 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: usize, lp: isize) -> isize {
                 let hovered = if bar { &mut a.bar_hover } else { &mut a.hover };
                 if *hovered != id {
                     *hovered = id;
+                    if bar && id > 0 && a.page == 0 {
+                        a.begin_tween(999, id);
+                    }
                     InvalidateRect(h, nil(), 0);
                 }
                 if id > 0 {
@@ -1726,7 +1892,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: usize, lp: isize) -> isize {
             WM_MOUSEWHEEL if a.page == CLIPS && !bar => {
                 a.action(if (wp >> 16) as i16 > 0 { 172 } else { 173 }, 0)
             }
-            WM_RBUTTONUP if bar => a.action(CUSTOM, x),
+            WM_RBUTTONUP if bar => a.action(SETTINGS, x),
             WM_LBUTTONDOWN if a.page == SETTINGS && h == a.h && y < 75 && target == 0 => {
                 ReleaseCapture();
                 PostMessageW(
@@ -1902,6 +2068,7 @@ pub unsafe fn run() {
     }
     let _ = audio.send(None);
     let mut a = App {
+        jobs: wm::Jobs::start(),
         manager: wm::Manager::default(),
         audio,
         volume,
@@ -1954,6 +2121,8 @@ pub unsafe fn run() {
         month: 0,
         note,
 
+        tween: None,
+        rise: 0,
         reveal: None,
         frame: 0,
         meter: crate::meter::Meter::new(),
@@ -2023,6 +2192,11 @@ pub unsafe fn run() {
         if let Some(mut a) = cell.borrow_mut().take() {
             if a.system.clips.enabled {
                 actions::listen(h, false);
+            }
+            for (_, icon) in a.system.icons.drain() {
+                if icon != 0 {
+                    DestroyIcon(icon as _);
+                }
             }
             a.manager.end(h);
             a.appbar.remove();

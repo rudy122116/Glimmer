@@ -241,6 +241,8 @@ impl Canvas {
 306=>"M2 12H7L10 3L14 21L17 12H22",
 307=>"M2 5H22V19H2Z M6 9H7 M10 9H11 M14 9H15 M18 9H19 M7 14H17",
 308=>"M2 6H10L12 9H22V20H2Z",
+311=>"M22 12a10 10 0 1 1-20 0a10 10 0 1 1 20 0 M2 12H22 M12 2Q3 12 12 22Q21 12 12 2",
+312=>"M5 5H19Q22 5 22 9V15Q22 19 19 19H5Q2 19 2 15V9Q2 5 5 5 M10 9L15 12L10 15Z",
 310=>"M10 2H14L15 5L18 6L21 5L23 10L20 12L21 15L22 17L18 21L15 20L13 22H10L9 19L6 18L3 19L1 14L4 12L3 9L2 7L6 3L9 4Z M16 12a4 4 0 1 1-8 0a4 4 0 1 1 8 0",
 309=>"M5 5H19V19H5Z",
 160=>"M6 10V7a6 6 0 0 1 12 0V10 M4 10H20V22H4Z M12 14V17",
@@ -1411,7 +1413,7 @@ fn sheets() {
         let mut shell_sheet = Pixmap::new(1560, 1084).unwrap();
         shell_sheet.fill(color(0x2a3644));
         for (page, x, y) in [
-            (shell::CUSTOM, 8, 66),
+            (shell::SETTINGS, 8, 66),
             (26, 784, 66),
             (28, 8, 576),
             (shell::CLIPS, 387, 576),
@@ -1447,7 +1449,7 @@ fn sheets() {
             sys.screen = (1152, 648);
             for i in 0..840 {
                 let (page, start) = match i {
-                    0..=139 => (shell::CUSTOM, 0),
+                    0..=139 => (shell::SETTINGS, 0),
                     140..=379 => (shell::MEDIA, 140),
                     380..=489 => (shell::DASH, 380),
                     490..=599 => (shell::CTRL, 490),

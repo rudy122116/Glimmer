@@ -1,20 +1,33 @@
-# Glimmer 1.1
+# Glimmer 1.2
 
 A Windows x64 status bar and keyboard launcher built in Rust. Glimmer leaves the Windows taskbar and your application layouts alone.
 
-![Status bar and Spotlight with sample results](Glimmer-11-Spotlight.png)
+![Status bar and Spotlight with sample results](Glimmer-12-Spotlight.png)
 
 ## Install or update
 
-Quit the previous Glimmer instance. Run **Glimmer-Setup-1.1.0-x64.exe**, optionally enable frosted glass, and choose **Install Glimmer** or **Update Glimmer**. Select **Launch Glimmer** when setup finishes. The unsigned installer adds a Start menu shortcut and installs under %LOCALAPPDATA%\Glimmer\Desktop for the current user. Setup keeps existing notes and reads previous appearance preferences. The new shortcut set starts with Alt + Space on upgrade from 1.0.
+Quit the previous Glimmer instance. Run **Glimmer-Setup-1.2.0-x64.exe**, optionally enable frosted glass, and choose **Install Glimmer** or **Update Glimmer**. Select **Launch Glimmer** when setup finishes. The unsigned installer adds a Start menu shortcut and installs under %LOCALAPPDATA%\Glimmer\Desktop for the current user. Setup keeps existing notes and reads previous appearance preferences. The new shortcut set starts with Alt + Space on upgrade from 1.0.
 
-![Single-screen installer](Glimmer-11-Setup.png)
+![Single-screen installer](Glimmer-12-Setup.png)
 
 ## Spotlight
 
-Press **Alt + Space** or click the magnifier next to the Glimmer star. Search local Start menu shortcuts, open windows and Glimmer tools by name, word fragments or initials. Use Tab or Shift + Tab to change category. Use the arrow keys, Page Up, Page Down, Home, End or mouse wheel to browse. Press Enter to open a result and Esc to dismiss.
+Press **Alt + Space** to open or dismiss Spotlight. It opens by shortcut only. Use Tab or Shift + Tab to change category, ↑ and ↓ to select, Enter to act, Esc to dismiss and Ctrl + U to clear the query. Page Up, Page Down, Home, End and the mouse wheel also work.
 
-Click the gear in the bar or Spotlight to enter Settings. Under **Spotlight & keys**, select an action and press a new combination. If Alt + Space is unavailable, click the magnifier and use Settings to change the key. Retry keys requests registration again. Fix conflicts tries other combinations for unavailable actions.
+| Type in All | What happens |
+| --- | --- |
+| `firefox` | Search Start menu shortcuts, running windows and Glimmer tools. Apps uses Windows shortcut icons when available. |
+| `= (18 + 2) * 4` | Preview 80 locally. Press Enter to copy. Also supports powers, percentages, pi and sqrt. |
+| `tr en:pl good morning` | Press Enter to send the phrase and language pair to [MyMemory](https://mymemory.translated.net/doc/spec.php). Press Enter again to copy the translation. A second result opens Google Translate. |
+| `yt watercolor` | Open YouTube results in the default browser. |
+| `web weather Kraków` | Open Google results in the default browser. |
+| `file invoice pdf` | Find names containing both terms, then press Enter to reveal a match in File Explorer. |
+
+Typing a Spotlight query stays local. Only choosing a web or translation action sends the query to the selected service. Use two- or three-letter language codes. A single target code assumes English as the source, as in `tr fr hello`. Translation requires a connection and is subject to service limits. Avoid sending sensitive text.
+
+The Files tab searches filenames after two characters in the Windows Desktop, Documents, Downloads, Pictures, Music and Videos folders. The search stops at 100 matches or 40,000 entries. Hidden and system entries, links, reparse points, dot folders, node_modules and target are skipped. The app searches Start menu .lnk shortcuts at launch. Restart Glimmer after installing a new app to refresh the list.
+
+Click the gear or right-click the bar to enter Settings. Under **Spotlight & keys**, select an action and press a new combination. If Alt + Space is unavailable, choose another shortcut, retry registration or use **Fix conflicts**.
 
 | Shortcut | Action |
 | --- | --- |
@@ -38,8 +51,7 @@ Use **Settings → Preferences → Quit Glimmer**, then remove **Glimmer Desktop
 | Timer, notes or bell | Open the corresponding tool |
 | Speaker or sliders | Open Control center |
 | Gear | Open Glimmer Settings |
-| Magnifier | Open Spotlight |
-| Right-click the status bar | Customize widgets, presets, clock, playback buttons and lyric timing |
+| Right-click the status bar | Open Settings |
 | Cloud or temperature | Edit or retry the weather location |
 | Clipboard icon | Open Glimmer’s clipboard history |
 
@@ -61,7 +73,10 @@ Click Weather, enter a city or a city with a country code such as **Łódź, PL*
 
 ## Personalize
 
-- Right-click the status bar and choose Minimal, Balanced or Full. Toggle each widget and use its arrows to change priority. Slot 1 is closest to the right-side controls. Lower priority items collapse to icons or disappear when space runs out. Battery appears on supported hardware.
+![Widgets in Settings](Glimmer-12-Widgets.png)
+
+- **Settings → Motion** lets you preview transitions, change their duration or turn them off. Panel entrances, selection changes and switches follow Windows animation preferences. Efficiency mode lowers the frame rate.
+- Open **Settings → Widgets** and choose Minimal, Balanced or Full. Toggle each widget and use its arrows to change priority. Slot 1 is closest to the right-side controls. Lower priority items collapse to icons or disappear when space runs out. Battery appears on supported hardware.
 - Toggle the date, seconds, 12-hour time, track title and artwork, playback buttons, pill backgrounds and compact spacing. The layout is saved in layout.bin. Presets retain your lyric offset.
 - Settings → Appearance → Accent and island switches between Top bar and Island. Pick Moon, OLED, Lagoon, Rose, Moss, Ember, Glacier or Plum. Pitch black uses a #000000 base. Choose a fixed accent, Cover to sample artwork, or Theme for the palette default.
 - Size changes the bar height and media area width, or the compact island dimensions in Island mode. Panel width and height adjust the classic tools. The new shell panels fit the primary screen automatically.
@@ -106,8 +121,8 @@ With Rust 1.89 or later, MSVC build tools and Windows SDK installed, use a Visua
     cargo build --release --locked
     copy target\release\glimmer.exe glimmer.exe
     cargo build --release --locked --features installer
-    copy target\release\glimmer.exe Glimmer-Setup-1.1.0-x64.exe
+    copy target\release\glimmer.exe Glimmer-Setup-1.2.0-x64.exe
 
-The default build runs as a portable app. The installer feature adds self-installation when run outside the installed location. The previews use the Rust renderer and simulated data. To regenerate them set GLIMMER_DESKTOP_PREVIEW=1 and run the tests. The PNGs are written to the parent folder.
+The default build runs as a portable app. The installer feature adds self-installation when run outside the installed location. The previews use the Rust renderer and simulated data. Windows supplies app icons at runtime. The previews show the fallback icon. To regenerate them set GLIMMER_DESKTOP_PREVIEW=1 and run the tests. The PNGs are written to the parent folder.
 
-The Windows x64 build was cross-compiled. Automated tests cover the renderer, search categories and ranking, keyboard defaults, settings migration, media timing, weather parsing and bar layouts. Live Windows integrations and setup require a Windows desktop to verify.
+The Windows x64 build was cross-compiled. Automated tests cover the renderer, Spotlight commands, local file matching, motion, search categories and ranking, keyboard defaults, settings migration, media timing, weather parsing and bar layouts. Live Windows integrations and setup require a Windows desktop to verify.

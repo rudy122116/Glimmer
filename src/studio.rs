@@ -13,16 +13,19 @@ fn base() -> Style {
         soft: 0x39464a,
     }
 }
-fn switch(d: &mut Canvas, c: &Style, x: i32, y: i32, on: bool) {
+fn switch(d: &mut Canvas, c: &Style, x: i32, y: i32, on: bool, t: f32) {
+    let v = if on { t } else { 1. - t };
+    let color = mix(mix(c.dim, c.bg, 45), c.accent, (v * 100.) as u32);
+    d.boxy(x, y - 11, 42, 22, 11, color);
+    let r = 6 + (v * 2.).round() as i32;
     d.boxy(
-        x,
-        y - 11,
-        42,
-        22,
-        11,
-        if on { c.accent } else { mix(c.dim, c.bg, 45) },
+        x + 11 + (v * 20.).round() as i32 - r,
+        y - r,
+        2 * r,
+        2 * r,
+        r,
+        c.bg,
     );
-    d.boxy(x + if on { 23 } else { 3 }, y - 8, 16, 16, 8, c.bg);
 }
 fn brand(d: &mut Canvas, c: &Style) {
     d.icon(0, 39, 39, 29, c.accent);
@@ -78,8 +81,8 @@ pub fn installer(
     scene(&mut d, 0, 0, 640, 154);
     d.boxy(26, 24, 588, 34, 17, 0x151d22);
     d.icon(0, 49, 41, 20, MINT);
-    d.icon(305, 85, 41, 16, c.dim);
-    d.text(105, 41, 101, 13, c.fg, true, false, "Spotlight");
+    d.icon(1, 85, 41, 16, c.dim);
+    d.text(105, 41, 101, 13, c.fg, true, false, "Media");
     d.text(230, 41, 180, 13, c.fg, true, true, "Fri, Jan 8    18:42");
     for (i, ic) in [137, 130, 135, 310].into_iter().enumerate() {
         d.icon(ic, 492 + i as i32 * 32, 41, 16, c.fg);
@@ -103,7 +106,7 @@ pub fn installer(
         c.dim,
         true,
         true,
-        "1.1   /   Windows x64",
+        "1.2   /   Windows x64",
     );
     d.text(
         34,
@@ -145,7 +148,7 @@ pub fn installer(
             false,
             "Use frosted glass on supported Windows versions",
         );
-        switch(&mut d, &c, 544, 327, cfg.glass);
+        switch(&mut d, &c, 544, 327, cfg.glass, 1.);
         d.hit(332, 32, 302, 576, 51);
     }
     key(
@@ -187,15 +190,24 @@ enum Control {
     Step(i32, String),
     Go(&'static str),
 }
-fn row(d: &mut Canvas, c: &Style, y: i32, id: i32, title: &str, hint: &str, ctl: Control) {
+fn row(
+    s: &System,
+    d: &mut Canvas,
+    c: &Style,
+    y: i32,
+    id: i32,
+    title: &str,
+    hint: &str,
+    ctl: Control,
+) {
     let hot = d.hover == id;
-    d.boxy(258, y, 650, 63, 12, if hot { c.soft } else { c.card });
+    d.boxy(258, y, 650, 63, 17, if hot { c.soft } else { c.card });
     d.text(277, y + 21, 407, 15, c.fg, true, false, title);
     d.text(277, y + 44, 425, 13, c.dim, false, false, hint);
     match ctl {
         Control::Toggle(on) => {
             d.hit(id, 258, y, 650, 63);
-            switch(d, c, 843, y + 31, on);
+            switch(d, c, 843, y + 31, on, s.motion.progress(id));
         }
         Control::Go(label) => {
             d.hit(id, 258, y, 650, 63);
@@ -220,8 +232,7 @@ fn row(d: &mut Canvas, c: &Style, y: i32, id: i32, title: &str, hint: &str, ctl:
     }
 }
 pub(super) fn settings(d: &mut Canvas, theme: &Style, s: &System, v: &View) {
-    let c = style(v, s);
-    let _ = theme;
+    let c = theme;
     d.p.fill(color(c.bg));
     d.boxy(
         0,
@@ -234,26 +245,43 @@ pub(super) fn settings(d: &mut Canvas, theme: &Style, s: &System, v: &View) {
     brand(d, &c);
 
     let mut heading = "General";
-    for (i, (section, name, icon)) in [
+    let sections = [
         (0, "General", 6),
         (4, "Status bar", 154),
+        (1, "Widgets", 152),
         (6, "Spotlight & keys", 305),
         (3, "Appearance", 304),
         (5, "Motion", 306),
         (7, "Preferences", 310),
-    ]
-    .into_iter()
-    .enumerate()
-    {
+    ];
+    let slot = |section: i32| {
+        sections
+            .iter()
+            .position(|&(idx, _, _)| idx == section)
+            .unwrap_or_default() as i32
+    };
+    let current = slot(s.section as i32);
+    let dy = s
+        .motion
+        .offset(310 + s.section as i32, 53 * (slot(s.motion.from) - current));
+    d.boxy(
+        12,
+        100 + 53 * current + dy,
+        194,
+        44,
+        22,
+        mix(c.bg, c.accent, 20),
+    );
+    for (i, (section, name, icon)) in sections.into_iter().enumerate() {
         let id = 310 + section;
-        let y = 106 + i as i32 * 51;
+        let y = 100 + i as i32 * 53;
         let on = section as usize == s.section;
         if on {
             heading = name;
         }
         d.hit(id, 12, y, 194, 44);
-        if on || d.hover == id {
-            d.boxy(12, y, 194, 44, 12, if on { c.soft } else { c.card });
+        if !on && d.hover == id {
+            d.boxy(12, y, 194, 44, 22, c.card);
         }
         d.icon(icon, 35, y + 22, 18, if on { c.accent } else { c.dim });
         d.text(
@@ -267,16 +295,34 @@ pub(super) fn settings(d: &mut Canvas, theme: &Style, s: &System, v: &View) {
             name,
         );
     }
-    key(d, &c, SPOT, 16, 521, 186, 42, 305, "Open Spotlight", false);
-    d.text(26, 590, 170, 12, c.dim, true, false, "GLIMMER    /    1.1");
+    d.boxy(15, 505, 188, 62, 20, c.card);
+    d.text(32, 523, 150, 12, c.dim, true, false, "Spotlight shortcut");
+    d.text(
+        32,
+        546,
+        157,
+        14,
+        c.accent,
+        true,
+        false,
+        &if s.registered[1] {
+            s.personal.keys[1].label()
+        } else {
+            "Unavailable".to_string()
+        },
+    );
+    d.hit(316, 15, 505, 188, 62);
+    d.text(26, 590, 170, 12, c.dim, true, false, "GLIMMER    /    1.2");
     d.text(258, 44, 500, 25, c.fg, true, false, heading);
     key(d, &c, 7, 892, 23, 41, 40, 15, "", false);
     let f = s.config;
     use Control::*;
     let group = |d: &mut Canvas, y, label: &str| d.text(260, y, 578, 15, c.fg, true, false, label);
-    let r =
-        |d: &mut Canvas, y, id, title: &str, desc: &str, ctl| row(d, &c, y, id, title, desc, ctl);
+    let r = |d: &mut Canvas, y, id, title: &str, desc: &str, ctl| {
+        row(s, d, &c, y, id, title, desc, ctl)
+    };
     match s.section {
+        1 => widgets(d, c, s),
         0 => {
             group(d, 103, "Top bar");
             r(
@@ -298,7 +344,7 @@ pub(super) fn settings(d: &mut Canvas, theme: &Style, s: &System, v: &View) {
             r(
                 d,
                 258,
-                CUSTOM,
+                WIDGETS,
                 "Widgets",
                 "Reorder or hide items on the bar",
                 Go("Customize"),
@@ -325,7 +371,7 @@ pub(super) fn settings(d: &mut Canvas, theme: &Style, s: &System, v: &View) {
                 510,
                 333,
                 "Animations",
-                "Fade panels in when they open",
+                "Ease panels, selections and switches into place",
                 Toggle(f.motion),
             );
         }
@@ -412,13 +458,13 @@ pub(super) fn settings(d: &mut Canvas, theme: &Style, s: &System, v: &View) {
             key(d, &c, 17, 681, 538, 226, 38, -1, "Size controls", false);
         }
         4 => {
-            group(d, 103, "Widgets");
+            group(d, 103, "Clock and playback");
             r(
                 d,
                 126,
-                CUSTOM,
-                "Top bar editor",
-                "Visibility, order, presets and lyric timing",
+                WIDGETS,
+                "Widget order and presets",
+                "Choose the items that stay visible on smaller screens",
                 Go("Customize"),
             );
             for (i, (a, b, on)) in [
@@ -445,7 +491,7 @@ pub(super) fn settings(d: &mut Canvas, theme: &Style, s: &System, v: &View) {
                 126,
                 333,
                 "Animations",
-                "Animate panels when they open",
+                "Ease panels, selections and switches into place",
                 Toggle(f.motion),
             );
             r(
@@ -453,7 +499,7 @@ pub(super) fn settings(d: &mut Canvas, theme: &Style, s: &System, v: &View) {
                 192,
                 334,
                 "Efficiency mode",
-                "Reduce animation speed and background updates",
+                "Use fewer frames and reduce background updates",
                 Toggle(f.low),
             );
             r(
@@ -469,9 +515,26 @@ pub(super) fn settings(d: &mut Canvas, theme: &Style, s: &System, v: &View) {
                 324,
                 520,
                 "Transition duration",
-                "Set the panel fade time. Zero opens instantly.",
+                "Set the speed of transitions. Zero turns motion off.",
                 Step(520, format!("{} ms", s.personal.speed)),
             );
+            d.boxy(258, 410, 650, 126, 22, c.card);
+            d.text(280, 441, 388, 16, c.fg, true, false, "Preview motion");
+            d.text(
+                280,
+                465,
+                402,
+                13,
+                c.dim,
+                false,
+                false,
+                "Follows the Windows animation preference",
+            );
+            key(d, c, 522, 740, 427, 148, 42, -1, "Replay", false);
+            d.boxy(280, 499, 603, 6, 3, c.soft);
+            let x = 873 + s.motion.offset(522, -583);
+            d.boxy(280, 499, x - 270, 6, 3, c.accent);
+            d.boxy(x - 10, 492, 20, 20, 10, c.accent);
         }
         6 => {
             let recording = s.recording;
@@ -513,34 +576,22 @@ pub(super) fn settings(d: &mut Canvas, theme: &Style, s: &System, v: &View) {
                 d.icon(23, 883, y + 24, 16, c.dim);
             }
 
-            r(
-                d,
-                338,
-                SPOT,
-                "Open Spotlight",
-                "Search apps, windows and Glimmer tools",
-                Go("Launch"),
-            );
-            d.text(
-                260,
-                435,
-                640,
-                14,
-                c.dim,
-                false,
-                false,
-                "Alt + Space is the default. If another app uses it, pick a different combination.",
-            );
-            d.text(
-                260,
-                466,
-                640,
-                14,
-                c.dim,
-                false,
-                false,
-                "Use Tab in Spotlight to switch between search categories.",
-            );
+            d.boxy(258, 342, 650, 190, 22, c.card);
+            d.text(279, 370, 605, 16, c.fg, true, false, "Search in Spotlight");
+            for (i, (cmd, label)) in [
+                ("= (18 + 2) * 4", "Calculate locally and copy the answer"),
+                ("tr en:pl hello", "Translate with MyMemory on Enter"),
+                ("yt landscape", "Find videos on YouTube"),
+                ("web local weather", "Search Google in your browser"),
+                ("file report", "Find a file and reveal it in Explorer"),
+            ]
+            .iter()
+            .enumerate()
+            {
+                let y = 403 + i as i32 * 26;
+                d.text(280, y, 191, 14, c.accent, true, false, cmd);
+                d.text(482, y, 408, 14, c.dim, false, false, label);
+            }
             key(d, &c, 517, 258, 550, 212, 35, -1, "Retry keys", false);
             key(d, &c, 519, 477, 550, 212, 35, -1, "Fix conflicts", false);
             key(d, &c, 518, 696, 550, 212, 35, -1, "Restore defaults", false);
@@ -627,27 +678,141 @@ pub(super) fn settings(d: &mut Canvas, theme: &Style, s: &System, v: &View) {
     );
 }
 
+fn widgets(d: &mut Canvas, c: &Style, s: &System) {
+    let l = &s.layout;
+    d.text(
+        260,
+        94,
+        640,
+        14,
+        c.dim,
+        false,
+        false,
+        "Earlier items stay visible first. Slot 1 is closest to the right edge.",
+    );
+    for (i, name) in ["Minimal", "Balanced", "Full"].iter().enumerate() {
+        let mut preset = crate::features::Layout::default();
+        preset.change(237 + i as i32);
+        preset.offset = l.offset;
+        key(
+            d,
+            c,
+            237 + i as i32,
+            258 + i as i32 * 219,
+            119,
+            212,
+            42,
+            -1,
+            name,
+            preset.encode() == l.encode(),
+        );
+    }
+    for (i, &item) in l.order.iter().enumerate() {
+        let n = item as usize;
+        let id = 200 + item as i32;
+        let x = 258 + 330 * (i as i32 / 5);
+        let y = 178 + 54 * (i as i32 % 5);
+        let on = l.show[n];
+        d.boxy(
+            x,
+            y,
+            320,
+            50,
+            16,
+            if d.hover == id { c.soft } else { c.card },
+        );
+        d.hit(id, x, y, 218, 50);
+        d.text(
+            x + 7,
+            y + 25,
+            31,
+            12,
+            c.dim,
+            true,
+            true,
+            &format!("{:02}", i + 1),
+        );
+        d.icon(
+            [2, 4, 3, 130, 135, 16, 137, 131, 167, 154][n],
+            x + 55,
+            y + 25,
+            18,
+            if on { c.accent } else { c.dim },
+        );
+        d.text(
+            x + 75,
+            y + 25,
+            95,
+            14,
+            if on { c.fg } else { c.dim },
+            true,
+            false,
+            crate::features::ITEMS[n],
+        );
+        switch(d, c, x + 170, y + 25, on, s.motion.progress(id));
+        for j in 0..2 {
+            let cx = x + 245 + 46 * j;
+            let muted = (j == 0 && i == 0) || (j == 1 && i == 9);
+            let action = 210 + 10 * j + i as i32;
+            if !muted {
+                d.hit(action, cx - 22, y, 44, 50);
+            }
+            d.icon(
+                168 + j,
+                cx,
+                y + 25,
+                18,
+                if muted {
+                    c.soft
+                } else if d.hover == action {
+                    c.accent
+                } else {
+                    c.fg
+                },
+            );
+        }
+    }
+    key(d, c, 235, 258, 466, 320, 44, -1, "Rounded chips", l.chips);
+    key(d, c, 236, 588, 466, 320, 44, -1, "Compact spacing", l.dense);
+    d.text(259, 553, 188, 15, c.fg, true, false, "Lyric timing");
+    key(d, c, 240, 454, 532, 48, 42, 36, "", false);
+    d.text(
+        511,
+        553,
+        134,
+        15,
+        c.accent,
+        true,
+        true,
+        &format!("{:+} ms", l.offset),
+    );
+    key(d, c, 241, 654, 532, 48, 42, 37, "", false);
+    key(d, c, 242, 720, 532, 188, 42, -1, "Reset timing", false);
+}
 pub(super) fn spotlight(d: &mut Canvas, c: &Style, s: &System) {
     d.boxy(16, 16, 568, 59, 18, c.card);
     d.icon(305, 44, 45, 24, c.accent);
     let empty = s.query.is_empty();
-    d.text(
-        70,
-        45,
-        406,
-        19,
-        if empty { c.dim } else { c.fg },
-        true,
-        false,
-        if empty {
-            "Search apps, windows and tools"
-        } else {
-            &s.query
-        },
-    );
+    // Windows paints editable text with system font fallback and horizontal scrolling.
+    if empty || !cfg!(windows) {
+        d.text(
+            70,
+            45,
+            406,
+            19,
+            if empty { c.dim } else { c.fg },
+            true,
+            false,
+            if empty {
+                "Search, calculate or translate"
+            } else {
+                &s.query
+            },
+        );
+    }
     key(d, c, SETTINGS, 490, 25, 42, 40, 310, "", false);
     key(d, c, 7, 535, 25, 39, 40, 15, "", false);
-    for (i, name) in ["All", "Apps", "Windows", "Glimmer"]
+    for (i, name) in ["All", "Apps", "Windows", "Glimmer", "Files"]
         .into_iter()
         .enumerate()
     {
@@ -655,19 +820,38 @@ pub(super) fn spotlight(d: &mut Canvas, c: &Style, s: &System) {
             d,
             c,
             550 + i as i32,
-            18 + i as i32 * 143,
+            18 + i as i32 * 114,
             87,
-            135,
+            108,
             33,
             -1,
             name,
             s.scope == i,
         );
     }
+    if !s.results.is_empty() {
+        let slot = (s.selected - s.first_result()) as i32;
+        let y = 133 + slot * 44 + s.motion.offset(600, (s.motion.from - slot) * 44);
+        d.boxy(16, y, 568, 42, 18, c.soft);
+        d.boxy(18, y + 11, 3, 20, 1, c.accent);
+    }
     for (i, &n) in s.results.iter().skip(s.first_result()).take(7).enumerate() {
         let Entry(name, kind) = &s.entries[n];
         let (icon, label) = match kind {
-            Target::File(_) => (152, "App"),
+            Target::File(path) => (
+                if s.icons.get(path).copied().unwrap_or(0) != 0 {
+                    -1
+                } else {
+                    152
+                },
+                "App",
+            ),
+            Target::Document(_) => (308, "Reveal"),
+            Target::Copy(_) => (167, "Copy"),
+            Target::Hint => (305, ""),
+            Target::Translate(_) => (311, "Translate"),
+            Target::Link(url) if url.contains("youtube.com/") => (312, "YouTube"),
+            Target::Link(_) => (311, "Browser"),
             Target::Window(_) => (154, "Window"),
             Target::Action(id) => (
                 match *id {
@@ -688,18 +872,85 @@ pub(super) fn spotlight(d: &mut Canvas, c: &Style, s: &System) {
         let y = 133 + i as i32 * 44;
         let on = s.selected == s.first_result() + i;
         d.hit(id, 16, y, 568, 42);
-        if on || d.hover == id {
-            d.boxy(16, y, 568, 42, 12, if on { c.soft } else { c.card });
+        if !on && d.hover == id {
+            d.boxy(16, y, 568, 42, 18, c.card);
         }
-        if on {
-            d.boxy(18, y + 11, 3, 20, 1, c.accent);
+        if icon >= 0 {
+            d.icon(icon, 43, y + 21, 20, if on { c.accent } else { c.dim });
         }
-        d.icon(icon, 43, y + 21, 18, if on { c.accent } else { c.dim });
-        d.text(68, y + 21, 372, 15, c.fg, true, false, name);
+        if let Target::Document(path) = kind {
+            d.text(68, y + 13, 377, 14, c.fg, true, false, name);
+            d.text(
+                68,
+                y + 31,
+                377,
+                11,
+                c.dim,
+                false,
+                false,
+                &path.parent().unwrap_or(path).to_string_lossy(),
+            );
+        } else {
+            d.text(68, y + 21, 372, 15, c.fg, true, false, name);
+        }
         d.text(449, y + 21, 94, 12, c.dim, true, true, label);
         if on {
             d.icon(23, 559, y + 21, 16, c.accent);
         }
+    }
+    if let Some(&Entry(_, Target::Copy(ref answer))) =
+        s.results.first().and_then(|i| s.entries.get(*i))
+    {
+        let translating = s.translation.is_some();
+        let top = if translating { 235 } else { 195 };
+        d.boxy(16, top, 568, 432 - top, 25, c.card);
+        d.hit(400, 16, top, 568, 432 - top);
+        d.text(
+            40,
+            top + 29,
+            360,
+            14,
+            c.accent,
+            true,
+            false,
+            if translating {
+                "Translation  ·  MyMemory"
+            } else {
+                "Calculator"
+            },
+        );
+        if !translating {
+            d.text(
+                35,
+                top + 106,
+                530,
+                if answer.len() > 16 { 32 } else { 46 },
+                c.fg,
+                true,
+                true,
+                answer,
+            );
+        } else if !cfg!(windows) {
+            d.text(40, top + 80, 514, 18, c.fg, false, false, answer);
+        }
+        d.boxy(
+            37,
+            381,
+            526,
+            36,
+            18,
+            if d.hover == 400 { c.accent } else { c.soft },
+        );
+        d.text(
+            37,
+            399,
+            526,
+            14,
+            if d.hover == 400 { c.bg } else { c.fg },
+            true,
+            true,
+            "Copy result",
+        );
     }
     if s.results.is_empty() {
         d.text(20, 250, 560, 18, c.fg, true, true, "No results");
@@ -735,7 +986,15 @@ pub(super) fn spotlight(d: &mut Canvas, c: &Style, s: &System) {
         c.dim,
         true,
         true,
-        "Tab   Category        ↑ ↓   Select        Enter   Open        Esc   Close",
+        if !s.notice.is_empty() {
+            &s.notice
+        } else if s.scope == 4 {
+            "Desktop, Documents, Downloads, Pictures, Music and Videos"
+        } else if s.query.is_empty() {
+            "Try   = 42 / 7      ·      tr en:pl hello      ·      yt jazz      ·      web maps"
+        } else {
+            "Tab   Category        ↑ ↓   Select        Enter   Open        Esc   Close"
+        },
     );
 }
 pub fn tint(image: &mut Pixmap, light: bool) {
@@ -801,14 +1060,19 @@ fn launcher_and_setup() {
     let (setup, hits) = installer(s.config, 0, 1., false, false, false);
     assert_eq!(hits.len(), 3);
     let (status, hits) = bar(&v, &s, 1360, 1.);
-    for id in [SETTINGS, SPOT, MEDIA, CTRL, POWER] {
+    assert!(!hits.iter().any(|e| e.0 == SPOT));
+    for id in [SETTINGS, MEDIA, CTRL, POWER] {
         assert!(hits.iter().any(|e| e.0 == id));
     }
     assert_eq!(search.data()[1200..1204], status.data()[..4]);
     v.page = SETTINGS;
-    for i in [0, 3, 4, 5, 6, 7] {
+    for i in [0, 1, 3, 4, 5, 6, 7] {
         s.section = i;
-        let (_, hits) = panel(&v, &s, 1.);
+        let (img, hits) = panel(&v, &s, 1.);
+        if i == 1 && std::env::var_os("GLIMMER_DESKTOP_PREVIEW").is_some() {
+            img.save_png("../Glimmer-12-Widgets.png").unwrap();
+        }
+        assert!(!hits.iter().any(|e| e.0 == SPOT));
         assert!(hits
             .iter()
             .all(|&(_, x, y, w, h)| x >= 0 && y >= 0 && x + w <= 960 && y + h <= 620));
@@ -816,7 +1080,7 @@ fn launcher_and_setup() {
     if std::env::var_os("GLIMMER_DESKTOP_PREVIEW").is_none() {
         return;
     }
-    setup.save_png("../Glimmer-11-Setup.png").unwrap();
+    setup.save_png("../Glimmer-12-Setup.png").unwrap();
     let mut d = canvas(1360, 674, 1., &base(), 0);
     scene(&mut d, 0, 0, 1360, 674);
     for (img, x, y, r) in [(&status, 0, 0, 0), (&search, 380, 106, 26)] {
@@ -836,7 +1100,7 @@ fn launcher_and_setup() {
             Some(&mask),
         );
     }
-    d.p.save_png("../Glimmer-11-Spotlight.png").unwrap();
+    d.p.save_png("../Glimmer-12-Spotlight.png").unwrap();
 }
 
 #[test]
@@ -855,7 +1119,44 @@ fn long_result_list() {
     for i in [0, 6, 7, 13, 14, 22] {
         s.selected = i;
         let (_, hits) = panel(&v, &s, 1.);
+        assert!(!hits.iter().any(|e| e.0 == SPOT));
         assert!(hits.iter().any(|e| e.0 == 400 + (i % 7) as i32));
         assert_eq!(s.results[s.first_result() + i % 7], i);
     }
+}
+
+#[test]
+fn interactive_results_and_motion() {
+    let mut s = System::default();
+    let mut v = View {
+        page: SPOT,
+        prefs: defaults(),
+        ..Default::default()
+    };
+    for (q, translation) in [
+        ("= 6 * 7", None),
+        ("tr en:pl hello", Some(Ok("Cześć".into()))),
+    ] {
+        s.query = q.into();
+        s.translation = translation;
+        crate::launcher::refresh(&mut s);
+        let (_, hits) = panel(&v, &s, 1.);
+        assert!(hits.iter().any(|&(i, _, _, _, h)| i == 400 && h > 150));
+    }
+    v.page = SETTINGS;
+    s.section = 1;
+    let (still, hits) = panel(&v, &s, 1.);
+    for i in 200..210 {
+        assert!(hits.iter().any(|h| h.0 == i));
+    }
+    s.motion = Motion {
+        id: 311,
+        from: 0,
+        amount: 0.5,
+    };
+    let (middle, active) = panel(&v, &s, 1.);
+    assert_eq!(active, hits);
+    assert_ne!(middle.data(), still.data());
+    s.motion.amount = 1.;
+    assert_eq!(panel(&v, &s, 1.).0.data(), still.data());
 }

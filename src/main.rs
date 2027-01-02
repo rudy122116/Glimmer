@@ -7,6 +7,7 @@ mod config;
 #[cfg(windows)]
 mod desktop;
 mod features;
+mod launcher;
 mod lookup;
 #[cfg(windows)]
 mod meter;

@@ -1,5 +1,5 @@
 use crate::{
-    config::{self, Entry, Target},
+    config::{Entry, Target},
     skin::shell::{self, System},
     ui::w as wide,
 };
@@ -162,7 +162,7 @@ pub fn colors() -> (Sender<bool>, Receiver<Option<u32>>) {
             }
             let rgb = sample(&path)
                 .ok()
-                .and_then(|p| config::dominant(&p))
+                .and_then(|p| crate::config::dominant(&p))
                 .or_else(|| {
                     let bgr = GetSysColor(COLOR_DESKTOP);
                     Some(bgr.swap_bytes() >> 8)
@@ -255,7 +255,7 @@ impl Manager {
             ("Clipboard", shell::CLIPS),
             ("Performance", shell::PERF),
             ("Control center", shell::CTRL),
-            ("Top bar editor", shell::CUSTOM),
+            ("Widget settings", shell::WIDGETS),
             ("Power menu", shell::POWER),
         ] {
             s.entries.push(Entry(title.into(), Target::Action(id)));
@@ -267,7 +267,8 @@ impl Manager {
                 .map(|(name, h)| Entry(name.clone(), Target::Window(*h))),
         );
         s.entries.extend(self.programs.clone());
-        s.results = config::matches(&s.entries, &s.query, s.scope);
+        s.catalog = s.entries.len();
+        crate::launcher::refresh(s);
         s.selected = 0;
     }
     unsafe fn theme(&mut self, wins: &[Win], key: Option<u32>) {
@@ -357,4 +358,294 @@ pub unsafe fn explorer() {
         nil(),
         SW_SHOWNORMAL,
     );
+}
+
+// Resolve redirected Windows folders without scanning the whole user profile.
+unsafe fn roots() -> Vec<PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::UI::Shell::*;
+    let mut paths = Vec::new();
+    for id in [
+        FOLDERID_Desktop,
+        FOLDERID_Downloads,
+        FOLDERID_Documents,
+        FOLDERID_Pictures,
+        FOLDERID_Music,
+        FOLDERID_Videos,
+    ] {
+        let mut raw = nil();
+        if SHGetKnownFolderPath(&id, 0, nil(), &mut raw) >= 0 && !raw.is_null() {
+            let mut len = 0;
+            while *raw.add(len) != 0 {
+                len += 1
+            }
+            let path = PathBuf::from(std::ffi::OsString::from_wide(std::slice::from_raw_parts(
+                raw, len,
+            )));
+            windows_sys::Win32::System::Com::CoTaskMemFree(raw.cast());
+            if !paths.contains(&path) {
+                paths.push(path);
+            }
+        }
+    }
+    paths
+}
+use std::sync::{
+    atomic::{AtomicUsize, Ordering},
+    Arc,
+};
+enum Reply {
+    Files(usize, Vec<PathBuf>),
+    Translation(usize, Option<String>),
+    Icon(PathBuf, usize),
+}
+pub struct Jobs {
+    generation: Arc<AtomicUsize>,
+    search: Sender<(usize, String)>,
+    translate: Sender<(usize, String)>,
+    icons: Sender<PathBuf>,
+    replies: Receiver<Reply>,
+}
+impl Jobs {
+    pub fn start() -> Self {
+        let generation = Arc::new(AtomicUsize::new(0));
+        let (tx, replies) = channel();
+        let (search, rx) = channel::<(usize, String)>();
+        let token = generation.clone();
+        let out = tx.clone();
+        std::thread::spawn(move || unsafe {
+            use windows::Win32::System::WinRT::*;
+            let _ = RoInitialize(RO_INIT_MULTITHREADED);
+            while let Ok(mut job) = rx.recv() {
+                while let Ok(next) = rx.recv_timeout(Duration::from_millis(170)) {
+                    job = next;
+                }
+                let (n, q) = job;
+                let stale = || token.load(Ordering::Relaxed) != n;
+                if stale() {
+                    continue;
+                }
+                let paths = crate::launcher::files(roots(), &q, stale);
+                let _ = out.send(Reply::Files(n, paths));
+            }
+        });
+        let (translate, rx) = channel::<(usize, String)>();
+        let out = tx.clone();
+        let token = generation.clone();
+        std::thread::spawn(move || unsafe {
+            use windows::Win32::System::WinRT::*;
+            let _ = RoInitialize(RO_INIT_MULTITHREADED);
+            while let Ok((n, url)) = rx.recv() {
+                if n != token.load(Ordering::Relaxed) {
+                    continue;
+                }
+                let result = crate::lookup::network::fetch(&url)
+                    .ok()
+                    .and_then(|b| crate::launcher::translated(&b));
+                let _ = out.send(Reply::Translation(n, result));
+            }
+        });
+        let (icons, rx) = channel::<PathBuf>();
+        std::thread::spawn(move || unsafe {
+            use windows::Win32::System::WinRT::*;
+            use windows_sys::Win32::UI::Shell::*;
+            let _ = RoInitialize(RO_INIT_MULTITHREADED);
+            for path in rx {
+                let mut info: SHFILEINFOW = std::mem::zeroed();
+                SHGetFileInfoW(
+                    wide(&path.to_string_lossy()).as_ptr(),
+                    0,
+                    &mut info,
+                    std::mem::size_of::<SHFILEINFOW>() as _,
+                    SHGFI_ICON | SHGFI_LARGEICON,
+                );
+                if tx.send(Reply::Icon(path, info.hIcon as usize)).is_err() {
+                    if !info.hIcon.is_null() {
+                        DestroyIcon(info.hIcon);
+                    }
+                    break;
+                }
+            }
+        });
+        Self {
+            generation,
+            search,
+            translate,
+            icons,
+            replies,
+        }
+    }
+    pub fn cancel(&self) {
+        self.generation.fetch_add(1, Ordering::Relaxed);
+    }
+    pub fn query(&self, s: &mut System) {
+        self.cancel();
+        s.selected = 0;
+        s.files = None;
+        s.translation = None;
+        s.notice.clear();
+        if let Some(q) = crate::launcher::file_query(s) {
+            let _ = self
+                .search
+                .send((self.generation.load(Ordering::Relaxed), q.to_owned()));
+        }
+        crate::launcher::refresh(s);
+    }
+    pub fn translate(&self, s: &mut System, url: String) {
+        s.translation = Some(Err("Translating…".into()));
+        let _ = self
+            .translate
+            .send((self.generation.load(Ordering::Relaxed), url));
+        crate::launcher::refresh(s);
+    }
+    pub unsafe fn poll(&self, s: &mut System) -> bool {
+        let mut changed = false;
+        for reply in self.replies.try_iter() {
+            let current = self.generation.load(Ordering::Relaxed);
+            match reply {
+                Reply::Files(n, files) if n == current => {
+                    s.files = Some(files);
+                    crate::launcher::refresh(s);
+                }
+                Reply::Translation(n, res) if n == current => {
+                    s.translation =
+                        Some(res.ok_or_else(|| {
+                            "Translation unavailable. Try the browser below.".into()
+                        }));
+                    crate::launcher::refresh(s);
+                }
+                Reply::Icon(path, icon) => {
+                    if let Some(old) = s.icons.insert(path, icon) {
+                        if old != 0 {
+                            DestroyIcon(old as _);
+                        }
+                    }
+                }
+                _ => continue,
+            }
+            changed = true;
+        }
+        changed
+    }
+    pub unsafe fn paint(&self, s: &mut System, dc: HDC, k: f32) {
+        let fg = if s.light { 0x272532 } else { 0xfaf5f1 };
+        if !s.query.is_empty() {
+            system_text(dc, k, fg, &s.query, false);
+        }
+        if let Some(Ok(answer)) = &s.translation {
+            system_text(dc, k, fg, answer, true);
+        }
+        let size = (24. * k).round() as i32;
+        for (i, &n) in s.results.iter().skip(s.first_result()).take(7).enumerate() {
+            if let Target::File(path) = &s.entries[n].1 {
+                let icon = s.icons.entry(path.clone()).or_insert_with(|| {
+                    let _ = self.icons.send(path.clone());
+                    0
+                });
+                if *icon != 0 {
+                    DrawIconEx(
+                        dc,
+                        (43. * k).round() as i32 - size / 2,
+                        ((154. + 44. * i as f32) * k).round() as i32 - size / 2,
+                        *icon as _,
+                        size,
+                        size,
+                        0,
+                        nil(),
+                        DI_NORMAL,
+                    );
+                }
+            }
+        }
+    }
+}
+// Use the system's fallback fonts for scripts outside the embedded font.
+unsafe fn system_text(dc: HDC, k: f32, color: u32, value: &str, wrap: bool) {
+    let scale = |v: i32| (v as f32 * k).round() as i32;
+    let font = CreateFontW(
+        -scale(if wrap { 17 } else { 19 }),
+        0,
+        0,
+        0,
+        if wrap { 400 } else { 600 },
+        0,
+        0,
+        0,
+        DEFAULT_CHARSET as u32,
+        0,
+        0,
+        ANTIALIASED_QUALITY as u32,
+        0,
+        w!("Segoe UI"),
+    );
+    if font.is_null() {
+        return;
+    }
+    let old = SelectObject(dc, font);
+    let bg = SetBkMode(dc, TRANSPARENT as i32);
+    let ink = SetTextColor(dc, color);
+    let mut text = wide(value);
+    let len = text.len() as i32 - 1;
+    if wrap {
+        let mut area = RECT {
+            left: scale(40),
+            right: scale(560),
+            top: scale(286),
+            bottom: scale(373),
+        };
+        DrawTextW(
+            dc,
+            text.as_mut_ptr(),
+            len,
+            &mut area,
+            DT_NOPREFIX | DT_WORDBREAK | DT_END_ELLIPSIS,
+        );
+    } else {
+        let mut area = RECT {
+            left: scale(70),
+            top: scale(20),
+            right: scale(476),
+            bottom: scale(70),
+        };
+        let mut size = std::mem::zeroed();
+        GetTextExtentPoint32W(dc, text.as_ptr(), len, &mut size);
+        let align = if size.cx > area.right - area.left {
+            DT_RIGHT
+        } else {
+            DT_LEFT
+        };
+        DrawTextW(
+            dc,
+            text.as_mut_ptr(),
+            len,
+            &mut area,
+            DT_NOPREFIX | DT_SINGLELINE | DT_VCENTER | align,
+        );
+    }
+    SetTextColor(dc, ink);
+    SetBkMode(dc, bg);
+    SelectObject(dc, old);
+    DeleteObject(font);
+}
+pub unsafe fn reveal(path: &Path) -> bool {
+    use windows_sys::Win32::UI::Shell::*;
+    let pidl = ILCreateFromPathW(wide(&path.to_string_lossy()).as_ptr());
+    if pidl.is_null() {
+        return false;
+    }
+    let ok = SHOpenFolderAndSelectItems(pidl, 0, nil(), 0) >= 0;
+    ILFree(pidl);
+    ok
+}
+pub unsafe fn browse(url: &str) -> bool {
+    url.starts_with("https://")
+        && ShellExecuteW(
+            nil(),
+            w!("open"),
+            wide(url).as_ptr(),
+            nil(),
+            nil(),
+            SW_SHOWNORMAL,
+        ) as isize
+            > 32
 }
