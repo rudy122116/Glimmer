@@ -22,7 +22,7 @@ use std::{
     time::{Duration, Instant},
 };
 use windows::{Win32::System::WinRT::*, UI::Notifications::Management::*};
-use windows_sys::Win32::UI::{Accessibility::*, Input::KeyboardAndMouse::GetKeyState};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetKeyState;
 use windows_sys::Win32::UI::{
     Input::KeyboardAndMouse::{IsWindowEnabled, ReleaseCapture, SetCapture},
     Shell::{ABN_FULLSCREENAPP, ABN_POSCHANGED},
@@ -65,18 +65,12 @@ fn key(s: &Song) -> String {
 }
 struct App {
     manager: wm::Manager,
-    shelf: HWND,
-    tip: HWND,
-    shelf_hover: i32,
-    shelf_hits: Vec<skin::Hit>,
-    shelf_scale: f32,
-    fullscreen: bool,
     colors: Receiver<Option<u32>>,
     color_tx: Sender<bool>,
     audio: Sender<Option<i32>>,
     volume: Receiver<desktop::Volume>,
-    frost: [bool; 3],
-    dock: desktop::Dock,
+    frost: [bool; 2],
+    appbar: desktop::AppBar,
     bar_hits: Vec<skin::Hit>,
     bar_hover: i32,
     system: shell::System,
@@ -124,9 +118,6 @@ struct App {
     note: String,
 
     reveal: Option<Instant>,
-    lift_time: Instant,
-    pressed: Option<isize>,
-    caption_press: Option<(HWND, i32)>,
     frame: i32,
     meter: crate::meter::Meter,
     wave_color: u32,
@@ -184,138 +175,14 @@ impl App {
         }
         let (w, h) = shell::extent(self.page);
         let available =
-            unsafe { GetSystemMetrics(SM_CYSCREEN) } - self.dock.rc.bottom - self.px(62);
+            unsafe { GetSystemMetrics(SM_CYSCREEN) } - self.appbar.rc.bottom - self.px(62);
         (self.dpi as f32 / 96.)
             .min((unsafe { GetSystemMetrics(SM_CXSCREEN) } - 16) as f32 / w as f32)
             .min(available as f32 / h as f32)
             .max(0.35)
     }
-    unsafe fn label(&mut self) {
-        if self.tip.is_null() {
-            return;
-        }
-        let k = self.shelf_scale;
-        let Some(&(_, x, _, width, _)) = self.shelf_hits.iter().find(|e| e.0 == self.shelf_hover)
-        else {
-            ShowWindow(self.tip, SW_HIDE);
-            return;
-        };
-        let img = studio::tooltip(
-            &self.system,
-            &View {
-                prefs: self.prefs,
-                ..Default::default()
-            },
-            self.shelf_hover,
-            k,
-        );
-        let (w, h) = (img.width() as i32, img.height() as i32);
-        let mut rc = zeroed();
-        GetWindowRect(self.shelf, &mut rc);
-        let l = (rc.left + ((x + width / 2) as f32 * k) as i32 - w / 2)
-            .max(0)
-            .min(GetSystemMetrics(SM_CXSCREEN) - w);
-        SetWindowRgn(self.tip, CreateRoundRectRgn(0, 0, w + 1, h + 1, h, h), 0);
-        SetWindowPos(
-            self.tip,
-            HWND_TOPMOST,
-            l,
-            rc.top - h - self.px(7),
-            w,
-            h,
-            SWP_NOACTIVATE | SWP_SHOWWINDOW,
-        );
-        InvalidateRect(self.tip, nil(), 0);
-    }
-    unsafe fn position_shelf(&mut self) {
-        if !self.tip.is_null() {
-            ShowWindow(self.tip, SW_HIDE);
-        }
-        self.shelf_hover = 0;
-        self.system.lift = [0.; 24];
-        let c = self.system.config;
-        let show = c.dock
-            && !self.shelf.is_null()
-            && (self.system.pins() > 0 || self.system.running() > 0);
-        if !show {
-            self.manager.taskbar(self.h, false);
-        }
-        if !show || self.fullscreen {
-            if !self.shelf.is_null() {
-                ShowWindow(self.shelf, SW_HIDE);
-            }
-            return;
-        }
-        let (sw, sh) = (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
-        let ww = studio::dock_width(&self.system);
-        let k = (self.dpi as f32 / 96.).min((sw - 18) as f32 / ww as f32);
-        self.shelf_scale = k;
-        let width = (ww as f32 * k).round() as i32;
-        let height = ((c.size as f32 + 20.) * k).round() as i32;
-        let mut rc: RECT = zeroed();
-        SystemParametersInfoW(SPI_GETWORKAREA, 0, (&mut rc as *mut RECT).cast(), 0);
-        let bottom = if c.hide || rc.bottom <= 0 {
-            sh
-        } else {
-            rc.bottom
-        };
-        SetWindowRgn(
-            self.shelf,
-            CreateRoundRectRgn(0, 0, width + 1, height + 1, height, height),
-            0,
-        );
-        SetWindowPos(
-            self.shelf,
-            HWND_TOPMOST,
-            [9, (sw - width) / 2, sw - width - 9][self.system.personal.align],
-            bottom - height - self.px(9),
-            width,
-            height,
-            SWP_NOACTIVATE | SWP_SHOWWINDOW,
-        );
-        self.manager
-            .taskbar(self.h, c.hide && IsWindowVisible(self.shelf) != 0);
-        InvalidateRect(self.shelf, nil(), 0);
-    }
-    unsafe fn sync_shell(&mut self, force: bool) {
-        let count = self.system.tiles_count;
-        let changed = self
-            .manager
-            .sync(&mut self.system, self.dpi, self.dock.rc.bottom);
-        if self.manager.pending_check() && !self.manager.moving() {
-            SetTimer(self.h, 9, 300, None);
-        }
-        if self.manager.moving() {
-            SetTimer(
-                self.h,
-                7,
-                if self.system.config.low { 30 } else { 15 },
-                None,
-            );
-        }
-        self.manager
-            .captions(&self.system, self.dpi, self.dock.rc.bottom);
-        if (changed || count != self.system.tiles_count) && self.page == SETTINGS {
-            InvalidateRect(self.h, nil(), 0);
-        }
-        if changed || force {
-            if force
-                || self.shelf_hits.len()
-                    != self.system.pins()
-                        + self.system.running().min(7)
-                        + if self.system.running() > 7 { 2 } else { 0 }
-            {
-                self.position_shelf();
-            } else if self.system.config.dock && !self.shelf.is_null() {
-                InvalidateRect(self.shelf, nil(), 0);
-            }
-        } else if self.system.config.dock
-            && self.system.config.hide
-            && !self.shelf.is_null()
-            && IsWindowVisible(self.shelf) != 0
-        {
-            self.manager.taskbar(self.h, true);
-        }
+    unsafe fn sync_shell(&mut self) {
+        let changed = self.manager.sync(&mut self.system, self.page == SPOT);
         if changed && self.page == SPOT {
             let prev = self.system.selected;
             self.manager.results(&mut self.system);
@@ -327,70 +194,22 @@ impl App {
         let c = self.system.config;
         self.manager.bindings(self.h, &mut self.system);
         let _ = self.color_tx.send(c.wallpaper);
-        self.sync_shell(true);
+        self.sync_shell();
         self.apply_glass();
     }
     unsafe fn apply_glass(&mut self) {
         let on = self.system.config.glass;
         let dark = self.prefs[4] != 1;
-        self.frost[0] = wm::glass(self.dock.hwnd, on, dark);
+        self.frost[0] = wm::glass(self.appbar.hwnd, on, dark);
         self.frost[1] = wm::glass(self.h, on && self.wide() && self.page != POWER, dark);
-        self.frost[2] = wm::glass(self.shelf, on && self.system.config.dock, dark);
-    }
-    unsafe fn draw_shelf(&mut self, dc: HDC) {
-        let v = View {
-            prefs: self.prefs,
-            hover: self.shelf_hover,
-            ..Default::default()
-        };
-        let (mut img, hits) = studio::shelf(&v, &self.system, self.shelf_scale);
-        if self.frost[2] {
-            studio::tint(&mut img, self.system.light);
-        }
-        self.shelf_hits = hits;
-        Self::blit(dc, img, 0, 0);
-        let k = self.shelf_scale;
-        for &(id, x, _, width, _) in &self.shelf_hits {
-            let (icon, lift) = match id {
-                420..=426 => {
-                    let i = (id - 420) as usize;
-                    (
-                        self.system.icons.get(i + self.system.first),
-                        self.system.lift[5 + i],
-                    )
-                }
-                600..=611 => {
-                    let i = (id - 600) as usize;
-                    (self.system.pin_icons.get(i), self.system.lift[12 + i])
-                }
-                _ => continue,
-            };
-            let Some(&icon) = icon.filter(|&&i| i != 0) else {
-                continue;
-            };
-            let n = (self.system.config.size as f32 * (0.68 + 0.09 * lift) * k).round() as i32;
-            let x = (x + width / 2) as f32 * k;
-            let y = (self.system.config.size as f32 + 20.) * k / 2. - 5. * lift * k;
-            DrawIconEx(
-                dc,
-                x.round() as i32 - n / 2,
-                y.round() as i32 - n / 2,
-                icon as _,
-                n,
-                n,
-                0,
-                nil(),
-                DI_NORMAL,
-            );
-        }
     }
     unsafe fn arrange(&mut self) {
         if self.bar() {
-            self.dock
+            self.appbar
                 .place(self.px(shell::bar_h(&self.prefs)), self.prefs[2] == 0);
         } else {
-            self.dock.remove();
-            self.dock.rc = zeroed();
+            self.appbar.remove();
+            self.appbar.rc = zeroed();
         }
     }
     fn size(&self) -> (i32, i32) {
@@ -424,51 +243,6 @@ impl App {
                 SetLayeredWindowAttributes(self.h, 0, 10 + (245. * v) as u8, LWA_ALPHA);
             }
         }
-    }
-    unsafe fn lift(&mut self) {
-        let dt = self.lift_time.elapsed().as_secs_f32();
-        self.lift_time = Instant::now();
-        let factor = if self.system.config.motion && self.system.personal.speed > 0 {
-            1. - (-dt / 0.055).exp()
-        } else {
-            1.
-        };
-        let mut settled = true;
-        for (i, n) in self.system.lift.iter_mut().enumerate() {
-            let id = if i < 5 {
-                [
-                    if self.system.config.spot { SPOT } else { DASH },
-                    450,
-                    MEDIA,
-                    4,
-                    SETTINGS,
-                ][i]
-            } else if i < 12 {
-                415 + i as i32
-            } else {
-                588 + i as i32
-            };
-            let goal = if id == self.shelf_hover { 1. } else { 0. };
-            *n += (goal - *n) * factor;
-            if (*n - goal).abs() < 0.015 {
-                *n = goal;
-            } else {
-                settled = false;
-            }
-        }
-        if settled {
-            KillTimer(self.shelf, 6);
-        }
-        InvalidateRect(self.shelf, nil(), 0);
-    }
-    unsafe fn animate_dock(&mut self) {
-        self.lift_time = Instant::now();
-        SetTimer(
-            self.shelf,
-            6,
-            if self.system.config.low { 32 } else { 15 },
-            None,
-        );
     }
     unsafe fn clip(&mut self) {
         let (w, h) = self.size();
@@ -509,10 +283,7 @@ impl App {
         if self.system.config.glass {
             self.apply_glass();
         }
-        if self.system.config.dock && !self.shelf.is_null() {
-            InvalidateRect(self.shelf, nil(), 0);
-        }
-        InvalidateRect(self.dock.hwnd, nil(), 0);
+        InvalidateRect(self.appbar.hwnd, nil(), 0);
         if self.page == POWER {
             self.hits.clear();
             self.hover = 0;
@@ -595,9 +366,9 @@ impl App {
             },
             left,
             if matches!(self.page, SETTINGS | SPOT) {
-                ((GetSystemMetrics(SM_CYSCREEN) - y) / 2).max(self.dock.rc.bottom + self.px(4))
+                ((GetSystemMetrics(SM_CYSCREEN) - y) / 2).max(self.appbar.rc.bottom + self.px(4))
             } else if self.bar() {
-                self.dock.rc.bottom + self.px(7)
+                self.appbar.rc.bottom + self.px(7)
             } else if notch {
                 0
             } else {
@@ -701,7 +472,7 @@ impl App {
                 self.activated = true
             } else if self.activated
                 && !fg.is_null()
-                && fg != self.dock.hwnd
+                && fg != self.appbar.hwnd
                 && self.access.is_none()
             {
                 self.action(7, 0);
@@ -712,7 +483,7 @@ impl App {
             && self.system.second != today().wSecond
         {
             if self.bar() {
-                InvalidateRect(self.dock.hwnd, nil(), 0);
+                InvalidateRect(self.appbar.hwnd, nil(), 0);
             }
             if self.page == POWER {
                 InvalidateRect(self.h, nil(), 0);
@@ -734,7 +505,7 @@ impl App {
             }
         }
         if update || self.frame % (if self.system.config.low { 12 } else { 6 }) == 0 {
-            self.sync_shell(update);
+            self.sync_shell();
         }
         while let Ok(name) = self.networks.try_recv() {
             if name != self.system.network {
@@ -762,7 +533,7 @@ impl App {
                     || today().wSecond <= 1
                     || self.due.is_some())
             {
-                InvalidateRect(self.dock.hwnd, nil(), 0);
+                InvalidateRect(self.appbar.hwnd, nil(), 0);
             }
             changed |= matches!(self.page, DASH | PERF | CTRL);
             if !self.system.city.is_empty()
@@ -927,7 +698,7 @@ impl App {
             }
         }
         if changed && self.bar() {
-            InvalidateRect(self.dock.hwnd, nil(), 0);
+            InvalidateRect(self.appbar.hwnd, nil(), 0);
         }
         if self.size() != size {
             self.layout()
@@ -966,28 +737,6 @@ impl App {
             self.system.notice = "Could not save your desktop preferences.".into();
         }
     }
-    fn save_desktop(&mut self) {
-        if fs::write(data("desktop.bin"), self.system.config.bytes()).is_err() {
-            self.system.notice = "Could not save desktop settings.".into();
-        }
-    }
-    unsafe fn add_pin(&mut self, path: PathBuf) {
-        match self.system.personal.pin(path) {
-            Ok(()) => {
-                self.system.pin_page = (self.system.personal.apps.len() - 1) / 5;
-                self.system.notice = if self.system.config.dock {
-                    "Pinned to dock."
-                } else {
-                    "Pinned. Enable Show dock in Dock & Spotlight to see it."
-                }
-                .into();
-                self.save_personal();
-                self.sync_shell(true);
-            }
-            Err(msg) => self.system.notice = msg.into(),
-        }
-        InvalidateRect(self.h, nil(), 0);
-    }
     unsafe fn rebind(&mut self, key: crate::personal::Chord) {
         let Some(i) = self.system.recording.take() else {
             return;
@@ -1016,151 +765,24 @@ impl App {
     }
     unsafe fn shortcut(&mut self, id: usize) {
         if self.system.recording.is_some() {
-            let chord = if id == 8 {
-                crate::personal::Chord(8, 32)
-            } else if let Some(k) = self.system.personal.keys.get(id.wrapping_sub(1)) {
-                *k
-            } else {
-                return;
-            };
-            self.rebind(chord);
+            if let Some(&key) = self.system.personal.keys.get(id.wrapping_sub(1)) {
+                self.rebind(key);
+            }
             return;
         }
-        match id {
-            1 | 2 | 8 => {
-                let target = if id == 1 { SETTINGS } else { SPOT };
-                if self.page == target && GetForegroundWindow() == self.h {
-                    self.action(7, 0);
-                } else {
-                    self.action(target, 0);
-                }
-            }
-            3 => self.action(349, 0),
-            4 | 5 => {
-                if self.manager.focus_action(GetForegroundWindow(), id == 5) {
-                    self.sync_shell(false);
-                }
-            }
-            6 => self.action(501, 0),
-            7 => {
-                self.system.config.change(348);
-                self.save_desktop();
-                self.action(349, 0);
-            }
-            _ => {}
-        }
-    }
-    unsafe fn arrange_once(&mut self) {
-        self.system.notice.clear();
-        self.manager
-            .prepare(self.system.personal.include_max, self.system.solo);
-        if self.manager.waiting > 0 {
-            SetTimer(self.h, 8, 55, None);
+        let target = match id {
+            1 => SETTINGS,
+            2 => SPOT,
+            3 => MEDIA,
+            4 => CTRL,
+            _ => return,
+        };
+        if self.page == target && GetForegroundWindow() == self.h {
+            self.action(7, 0);
         } else {
-            self.sync_shell(false);
-        }
-        InvalidateRect(self.h, nil(), 0);
-    }
-    unsafe fn shelf_menu(&mut self, target: i32) {
-        let built_in = match target {
-            SPOT | DASH => Some(0),
-            450 => Some(1),
-            MEDIA => Some(2),
-            4 => Some(3),
-            SETTINGS => Some(4),
-            _ => None,
-        };
-        let custom = (600..=611).contains(&target);
-        let win = if (420..=426).contains(&target) {
-            self.manager
-                .windows
-                .get(self.system.first + (target - 420) as usize)
-                .copied()
-                .map(|n| n as HWND)
-        } else {
-            None
-        };
-        let path = win.and_then(|h| wm::executable(h));
-        let menu = CreatePopupMenu();
-        if menu.is_null() {
-            return;
-        }
-        let item = |id, label: &str| {
-            AppendMenuW(menu, MF_STRING, id, w(label).as_ptr());
-        };
-        if custom || built_in.is_some() {
-            item(1, "Unpin from dock");
-        }
-        if custom {
-            if target > 600 {
-                item(5, "Move left");
-            }
-            if ((target - 600) as usize) + 1 < self.system.personal.apps.len() {
-                item(6, "Move right");
-            }
-        }
-        if let Some(path) = &path {
-            if self.system.personal.find(path).is_some() {
-                item(7, "Unpin from dock");
-            } else {
-                item(8, "Pin this app");
-            }
-        }
-        if win.is_some() {
-            item(9, "Float / tile");
-            item(10, "Make first tile");
-        }
-        item(3, "Pin application…");
-        item(4, "Manage pins");
-        item(2, "Dock settings");
-        let mut pt = zeroed();
-        GetCursorPos(&mut pt);
-        let choice = TrackPopupMenu(
-            menu,
-            TPM_RETURNCMD | TPM_NONOTIFY,
-            pt.x,
-            pt.y,
-            0,
-            self.shelf,
-            nil(),
-        );
-        DestroyMenu(menu);
-        match choice {
-            1 => self.action(built_in.map_or(target + 60, |i| 460 + i), 0),
-            2 => self.action(312, 0),
-            3 => {
-                self.action(319, 0);
-                self.action(508, 0);
-            }
-            4 => self.action(319, 0),
-            5 => self.action(target + 20, 0),
-            6 => self.action(target + 40, 0),
-            7 => {
-                if let Some(i) = path.as_ref().and_then(|p| self.system.personal.find(p)) {
-                    self.action(660 + i as i32, 0);
-                }
-            }
-            8 => {
-                if let Some(path) = path {
-                    self.add_pin(path);
-                    if self.system.notice != "Pinned to dock." {
-                        let msg = self.system.notice.clone();
-                        self.action(319, 0);
-                        self.system.notice = msg;
-                    }
-                }
-            }
-            9 | 10 => {
-                if let Some(h) = win {
-                    if self.manager.focus_action(h, choice == 10) {
-                        self.sync_shell(false);
-                    }
-                }
-            }
-            _ => {}
+            self.action(target, 0);
         }
     }
-
     unsafe fn action(&mut self, id: i32, x: i32) {
         if self.page == 4 {
             self.save_note()
@@ -1170,10 +792,9 @@ impl App {
         match id {
             DASH..=CITY | POWER | CUSTOM | CLIPS | SETTINGS | SPOT => {
                 if id == SPOT {
-                    if !self.system.config.spot {
-                        return;
-                    }
+                    self.manager.sync(&mut self.system, true);
                     self.system.notice.clear();
+                    self.system.scope = 0;
                     self.system.query.clear();
                     self.manager.results(&mut self.system);
                 }
@@ -1199,72 +820,26 @@ impl App {
                     desktop::storage(&mut self.system);
                 }
             }
-            527 => {
-                self.system.section = 11;
-                self.system.window_page = 0;
-                self.system.notice.clear();
-                self.sync_shell(false);
-                InvalidateRect(self.h, nil(), 0);
-                return;
-            }
-            530..=537 if self.system.section == 11 => {
-                match id {
-                    536 => self.system.window_page = self.system.window_page.saturating_sub(1),
-                    537 => self.system.window_page += 1,
-                    _ => self.manager.select_window(
-                        self.system.window_page * 6 + (id - 530) as usize,
-                        &self.system,
-                    ),
-                }
-                self.sync_shell(false);
-                InvalidateRect(self.h, nil(), 0);
-                return;
-            }
-            501 => {
-                self.manager.restore();
-                self.system.config.tile = false;
-                self.system.tiles_count = 0;
-                self.system.tile_info =
-                    "Original positions restored. Automatic tiling is off.".into();
-                self.save_desktop();
-                self.sync_shell(false);
-                InvalidateRect(self.h, nil(), 0);
-                return;
-            }
-            508 => {
-                PostMessageW(self.h, WM_APP + 1, 0, 0);
-                return;
-            }
-            510..=516 => {
+            510..=513 => {
                 let i = (id - 510) as usize;
                 self.system.notice.clear();
-                if i == 1 && !self.system.config.spot {
-                    self.system.notice = "Turn on Spotlight in Dock & Spotlight first.".into();
-                } else {
-                    self.system.recording = Some(i);
-                    SetFocus(self.h);
-                }
+                self.system.recording = Some(i);
+                SetFocus(self.h);
                 InvalidateRect(self.h, nil(), 0);
                 return;
             }
             519 => {
                 self.manager.bindings(self.h, &mut self.system);
-                let count = self.system.personal.repair(
-                    &mut self.system.registered,
-                    self.system.config.spot,
-                    |i, chord| {
+                let count = self
+                    .system
+                    .personal
+                    .repair(&mut self.system.registered, |i, chord| {
                         use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
                             RegisterHotKey, MOD_NOREPEAT,
                         };
                         RegisterHotKey(nil(), i as i32 + 1, chord.0 | MOD_NOREPEAT, chord.1) != 0
-                    },
-                );
-                let missing = self
-                    .system
-                    .registered
-                    .iter()
-                    .enumerate()
-                    .any(|(i, &on)| !on && (i != 1 || self.system.config.spot));
+                    });
+                let missing = self.system.registered.iter().any(|&on| !on);
                 self.system.notice = if missing {
                     "Some shortcuts are still unavailable. Click those actions to choose keys."
                         .into()
@@ -1289,114 +864,10 @@ impl App {
                 InvalidateRect(self.h, nil(), 0);
                 return;
             }
-            600..=611 => {
-                if let Some(path) = self.system.personal.apps.get((id - 600) as usize).cloned() {
-                    self.action(7, 0);
-                    if !wm::launch(&path) {
-                        self.action(319, 0);
-                        self.system.notice="Windows could not launch this app. Check its location or pin it again.".into();
-                    }
-                }
-                return;
-            }
-            680..=686 if self.page == SPOT => {
-                if let Some(config::Entry(_, Target::File(path))) = self
-                    .system
-                    .results
-                    .get((id - 680) as usize)
-                    .and_then(|i| self.system.entries.get(*i))
-                {
-                    if let Some(i) = self.system.personal.find(path) {
-                        self.action(660 + i as i32, 0);
-                    } else {
-                        self.add_pin(path.clone());
-                    }
-                }
-                return;
-            }
-            502..=507 | 520..=526 | 620..=631 | 640..=651 | 660..=671 => {
-                self.system.notice.clear();
+            520 | 521 => {
                 let p = &mut self.system.personal;
-                let len = p.apps.len();
-                match id {
-                    502 => p.running ^= true,
-                    503 => p.spacing = (p.spacing - 2).max(0),
-                    504 => p.spacing = (p.spacing + 2).min(20),
-                    505..=507 => p.align = (id - 505) as usize,
-                    520 => p.speed = (p.speed - 20).max(0),
-                    521 => p.speed = (p.speed + 20).min(400),
-                    522 => self.system.pin_page = self.system.pin_page.saturating_sub(1),
-                    523 => self.system.pin_page += 1,
-                    524 => {
-                        p.titles ^= true;
-                        self.manager.force = self.system.tiles_count > 0;
-                    }
-                    525 => p.include_max ^= true,
-                    526 => p.drag_free ^= true,
-                    620..=631 | 640..=651 | 660..=671 => {
-                        let i = ((id - 620) % 20) as usize;
-                        if i >= len {
-                            return;
-                        }
-                        if id >= 660 {
-                            p.apps.remove(i);
-                            self.system.notice = "Unpinned from dock.".into();
-                        } else {
-                            let j = if id < 640 {
-                                i.saturating_sub(1)
-                            } else {
-                                (i + 1).min(len - 1)
-                            };
-                            p.apps.swap(i, j);
-                            self.system.pin_page = j / 5;
-                        }
-                    }
-                    _ => {}
-                }
-                self.system.pin_page = self.system.pin_page.min(p.apps.len().saturating_sub(1) / 5);
-                if !matches!(id, 522 | 523) {
-                    self.save_personal();
-                }
-                self.sync_shell(true);
-                InvalidateRect(self.h, nil(), 0);
-                return;
-            }
-
-            460..=465 | 483 | 485 => {
-                match id {
-                    460..=464 => self.system.removed ^= 1 << (id - 460),
-                    465 => self.system.removed = 0,
-                    483 => self.system.solo ^= true,
-                    _ => self.system.prefer_alt ^= true,
-                }
-                if fs::write(
-                    data("options.bin"),
-                    [
-                        self.system.removed,
-                        self.system.solo as u8,
-                        self.system.prefer_alt as u8,
-                    ],
-                )
-                .is_err()
-                {
-                    self.system.notice = "Could not save options".into();
-                }
-                self.manager.bindings(self.h, &mut self.system);
-                self.manager.force |= id == 483 && self.system.config.tile;
-                self.sync_shell(true);
-                InvalidateRect(self.h, nil(), 0);
-                return;
-            }
-            480..=482 | 484 => {
-                self.system.notice.clear();
-                if id == 484 {
-                    self.manager.reset_floating();
-                } else {
-                    self.system.config.layout = (id - 480) as u8;
-                    self.save_desktop();
-                    self.manager.force = self.system.config.tile;
-                }
-                self.sync_shell(false);
+                p.speed = (p.speed + if id == 520 { -20 } else { 20 }).clamp(0, 400);
+                self.save_personal();
                 InvalidateRect(self.h, nil(), 0);
                 return;
             }
@@ -1414,53 +885,42 @@ impl App {
                 InvalidateRect(self.h, nil(), 0);
                 return;
             }
-            310..=319 | 500 => {
+            310 | 313..=317 => {
+                self.system.section = (id - 310) as usize;
                 self.system.notice.clear();
-                self.status.clear();
-                self.system.section = if id == 500 { 10 } else { (id - 310) as usize };
                 self.page = SETTINGS;
             }
-            320..=349 => {
-                if id == 349 {
-                    self.arrange_once();
-                    return;
-                }
-                let was = self.system.config;
+            331..=334 | 338 | 339 => {
                 self.system.config.change(id);
-                if self.system.config != was {
-                    if (320..=322).contains(&id) && self.system.config.profile != was.profile {
-                        self.manager.restore();
-                        self.system.tile_info.clear();
-                    }
-                    if fs::write(data("desktop.bin"), self.system.config.bytes()).is_err() {
-                        self.system.notice = "Settings could not be saved.".into();
-                    }
-                    if (320..=322).contains(&id) {
-                        self.prefs[15] = 0;
-                        self.save();
-                        self.arrange();
-                    }
-                    if self.system.config.low != was.low {
-                        KillTimer(self.h, 3);
-                        KillTimer(self.h, 4);
-                        self.timed = false;
-                        self.meter.toggle(false);
-                    }
-                    if matches!(id,320..=322|330|331|332|335..=338) {
-                        self.apply_desktop();
-                    } else if matches!(id, 340..=348) {
-                        self.sync_shell(matches!(id, 346 | 347));
-                    }
-                    if !self.system.config.motion {
-                        self.finish_fade();
-                    }
+                if fs::write(data("desktop.bin"), self.system.config.bytes()).is_err() {
+                    self.system.notice = "Could not save preferences.".into();
                 }
+                if id == 334 {
+                    KillTimer(self.h, 3);
+                    KillTimer(self.h, 4);
+                    self.timed = false;
+                    self.meter.toggle(false);
+                }
+                if matches!(id, 331 | 332 | 338) {
+                    self.apply_desktop();
+                }
+                if !self.system.config.motion {
+                    self.finish_fade();
+                }
+            }
+            550..=553 if self.page == SPOT => {
+                self.system.scope = (id - 550) as usize;
+                self.system.results =
+                    config::matches(&self.system.entries, &self.system.query, self.system.scope);
+                self.system.selected = 0;
+                InvalidateRect(self.h, nil(), 0);
+                return;
             }
             400..=406 if self.page == SPOT => {
                 if let Some(entry) = self
                     .system
                     .results
-                    .get((id - 400) as usize)
+                    .get(self.system.first_result() + (id - 400) as usize)
                     .and_then(|i| self.system.entries.get(*i))
                 {
                     let target = entry.1.clone();
@@ -1472,44 +932,6 @@ impl App {
                         }
                     }
                 }
-                return;
-            }
-            420..=426 => {
-                if let Some(&h) = self
-                    .manager
-                    .windows
-                    .get(self.system.first + (id - 420) as usize)
-                {
-                    if self.pressed.take() != Some(h) {
-                        return;
-                    }
-                    if GetForegroundWindow() == h as HWND {
-                        ShowWindowAsync(h as HWND, SW_MINIMIZE);
-                        return;
-                    }
-                    self.action(7, 0);
-                    wm::open(Target::Window(h));
-                }
-                return;
-            }
-            428 | 429 => {
-                if !self.tip.is_null() {
-                    ShowWindow(self.tip, SW_HIDE);
-                }
-                let end = self.system.windows.len().saturating_sub(7);
-                let pos = self.system.first;
-                self.system.first = if id == 428 {
-                    if pos == 0 {
-                        end
-                    } else {
-                        pos.saturating_sub(7)
-                    }
-                } else if pos == end {
-                    0
-                } else {
-                    (pos + 7).min(end)
-                };
-                InvalidateRect(self.shelf, nil(), 0);
                 return;
             }
             450 => {
@@ -1602,7 +1024,7 @@ impl App {
                     let _ = self.audio.send(Some(if id == 146 { -1 } else { n }));
                 }
                 InvalidateRect(self.h, nil(), 0);
-                InvalidateRect(self.dock.hwnd, nil(), 0);
+                InvalidateRect(self.appbar.hwnd, nil(), 0);
                 return;
             }
             150 | 151 => {
@@ -1810,10 +1232,7 @@ impl App {
                 self.apply_glass();
             }
             InvalidateRect(self.h, nil(), 0);
-            InvalidateRect(self.dock.hwnd, nil(), 0);
-            if !self.shelf.is_null() {
-                InvalidateRect(self.shelf, nil(), 0);
-            }
+            InvalidateRect(self.appbar.hwnd, nil(), 0);
             return;
         }
         if old_page == self.page && matches!(id,160..=166|170..=189|200..=242|310..=349|500) {
@@ -1822,7 +1241,7 @@ impl App {
                 self.hover = 0;
             }
             InvalidateRect(self.h, nil(), 0);
-            InvalidateRect(self.dock.hwnd, nil(), 0);
+            InvalidateRect(self.appbar.hwnd, nil(), 0);
             return;
         }
         if self.bar() && matches!(id, 62 | 92..=93 | 98..=99 | 101) {
@@ -2018,7 +1437,7 @@ impl App {
         };
         if bar {
             let k = self.dpi as f32 / 96.;
-            let width = ((self.dock.rc.right - self.dock.rc.left) as f32 / k).ceil() as i32;
+            let width = ((self.appbar.rc.right - self.appbar.rc.left) as f32 / k).ceil() as i32;
             let (mut img, hits) = shell::bar(&v, &self.system, width, k);
             if self.frost[0] {
                 studio::tint(&mut img, self.system.light);
@@ -2107,43 +1526,6 @@ unsafe fn import(h: HWND) {
         });
     }
 }
-unsafe fn pick_pin(h: HWND) {
-    let mut file = [0u16; 32768];
-    let mut dialog: OPENFILENAMEW = zeroed();
-    let filter = w("Applications and shortcuts\0*.exe;*.lnk\0");
-    let title = w("Pin an application to Glimmer");
-    dialog.lStructSize = size_of::<OPENFILENAMEW>() as u32;
-    dialog.hwndOwner = h;
-    dialog.lpstrTitle = title.as_ptr();
-    dialog.lpstrFilter = filter.as_ptr();
-    dialog.lpstrFile = file.as_mut_ptr();
-    dialog.nMaxFile = file.len() as u32;
-    dialog.Flags =
-        OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR | OFN_DONTADDTORECENT | OFN_NODEREFERENCELINKS;
-    if GetOpenFileNameW(&mut dialog) != 0 {
-        let path =
-            String::from_utf16_lossy(&file[..file.iter().position(|v| *v == 0).unwrap_or(0)]);
-        APP.with(|cell| {
-            if let Some(a) = cell.borrow_mut().as_mut() {
-                a.add_pin(path.into());
-            }
-        });
-    }
-}
-unsafe extern "system" fn move_event(
-    _: HWINEVENTHOOK,
-    event: u32,
-    h: HWND,
-    _: i32,
-    _: i32,
-    _: u32,
-    _: u32,
-) {
-    let owner = FindWindowW(w("GlimmerOverlay01").as_ptr(), w("Glimmer").as_ptr());
-    if !owner.is_null() {
-        PostMessageW(owner, WM_APP + 2, event as usize, h as isize);
-    }
-}
 unsafe fn read_chord(vk: u32) -> crate::personal::Chord {
     let mut mods = 0;
     for (k, flag) in [(0x11, 2), (0x12, 1), (0x10, 4), (0x5b, 8), (0x5c, 8)] {
@@ -2158,10 +1540,6 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: usize, lp: isize) -> isize {
     if m == WM_ERASEBKGND {
         return 1;
     }
-    if m == WM_APP + 1 {
-        pick_pin(h);
-        return 0;
-    }
     if m == WM_APP {
         import(h);
         return 0;
@@ -2171,123 +1549,18 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: usize, lp: isize) -> isize {
         let a = guard.as_mut()?;
         let x = (lp as i16 as i32) * 96 / a.dpi;
         let y = ((lp >> 16) as i16 as i32) * 96 / a.dpi;
-        if m == WM_APP + 2 {
-            a.manager.drag(
-                lp as HWND,
-                wp as u32 == EVENT_SYSTEM_MOVESIZESTART,
-                a.system.personal.drag_free,
-            );
-            if wp as u32 == EVENT_SYSTEM_MOVESIZEEND {
-                a.sync_shell(false);
-            }
-            return Some(0);
-        }
-        if let Some(owner) = a.manager.caption_target(h) {
-            let mut r = zeroed();
-            GetClientRect(h, &mut r);
-            let k = a.dpi as f32 / 96.;
-            let width = (r.right as f32 / k).ceil() as i32;
-            match m {
-                WM_PAINT => {
-                    let mut ps = zeroed();
-                    let dc = BeginPaint(h, &mut ps);
-                    let title = a
-                        .manager
-                        .windows
-                        .iter()
-                        .position(|&i| i == owner as isize)
-                        .and_then(|i| a.system.windows.get(i))
-                        .map_or("Window", String::as_str);
-                    let img = studio::caption(
-                        &View {
-                            prefs: a.prefs,
-                            ..Default::default()
-                        },
-                        &a.system,
-                        title,
-                        width,
-                        k,
-                        GetForegroundWindow() == owner,
-                    );
-                    blit(dc, img, 0, 0);
-                    EndPaint(h, &ps);
-                }
-                WM_LBUTTONDOWN => {
-                    let button = studio::caption_hit(width, x);
-                    a.caption_press = Some((owner, button));
-                    if button == 0 {
-                        SetForegroundWindow(owner);
-                        PostMessageW(
-                            owner,
-                            WM_NCLBUTTONDOWN,
-                            HTCAPTION as _,
-                            GetMessagePos() as isize,
-                        );
-                    }
-                }
-                WM_LBUTTONUP
-                    if a.caption_press.take() == Some((owner, studio::caption_hit(width, x))) =>
-                {
-                    match studio::caption_hit(width, x) {
-                        1 => {
-                            a.manager.focus_action(owner, false);
-                            a.sync_shell(false);
-                        }
-                        2 => {
-                            ShowWindowAsync(owner, SW_MINIMIZE);
-                            ShowWindow(h, SW_HIDE);
-                        }
-                        3 => {
-                            ShowWindowAsync(owner, SW_MAXIMIZE);
-                            ShowWindow(h, SW_HIDE);
-                        }
-                        4 => {
-                            PostMessageW(owner, WM_CLOSE, 0, 0);
-                        }
-                        _ => {
-                            SetForegroundWindow(owner);
-                        }
-                    }
-                }
-                WM_MOUSEMOVE => {
-                    SetCursor(LoadCursorW(nil(), IDC_HAND));
-                }
-                WM_CLOSE => {
-                    ShowWindow(h, SW_HIDE);
-                }
-                _ => return None,
-            }
-            return Some(0);
-        }
-        let bar = h == a.dock.hwnd;
-        let shelf = h == a.shelf;
-        if h == a.tip {
-            if m == WM_PAINT {
-                let mut ps = zeroed();
-                let dc = BeginPaint(h, &mut ps);
-                let img = studio::tooltip(
-                    &a.system,
-                    &View {
-                        prefs: a.prefs,
-                        ..Default::default()
-                    },
-                    a.shelf_hover,
-                    a.shelf_scale,
-                );
-                blit(dc, img, 0, 0);
-                EndPaint(h, &ps);
+        let bar = h == a.appbar.hwnd;
+        if a.page == SPOT && !bar {
+            if m == WM_MOUSEWHEEL {
+                let end = a.system.results.len().saturating_sub(1);
+                a.system.selected = if (wp >> 16) as i16 > 0 {
+                    a.system.selected.saturating_sub(1)
+                } else {
+                    (a.system.selected + 1).min(end)
+                };
+                InvalidateRect(h, nil(), 0);
                 return Some(0);
             }
-            return None;
-        }
-        if shelf && m == WM_PAINT {
-            let mut ps = zeroed();
-            let dc = BeginPaint(h, &mut ps);
-            a.draw_shelf(dc);
-            EndPaint(h, &ps);
-            return Some(0);
-        }
-        if a.page == SPOT && !bar && !shelf {
             if m == WM_CHAR {
                 if wp == 8 {
                     a.system.query.pop();
@@ -2298,7 +1571,8 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: usize, lp: isize) -> isize {
                 } else {
                     return Some(0);
                 }
-                a.system.results = config::matches(&a.system.entries, &a.system.query);
+                a.system.results =
+                    config::matches(&a.system.entries, &a.system.query, a.system.scope);
                 a.system.selected = 0;
                 InvalidateRect(h, nil(), 0);
                 return Some(0);
@@ -2306,9 +1580,18 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: usize, lp: isize) -> isize {
             if m == WM_KEYDOWN {
                 let count = a.system.results.len().max(1);
                 match wp {
+                    9 => a.action(
+                        550 + ((a.system.scope + if GetKeyState(16) < 0 { 3 } else { 1 }) % 4)
+                            as i32,
+                        0,
+                    ),
+                    33 => a.system.selected = a.system.selected.saturating_sub(7),
+                    34 => a.system.selected = (a.system.selected + 7).min(count - 1),
+                    36 => a.system.selected = 0,
+                    35 => a.system.selected = count - 1,
                     38 => a.system.selected = (a.system.selected + count - 1) % count,
                     40 => a.system.selected = (a.system.selected + 1) % count,
-                    13 => a.action(400 + a.system.selected as i32, 0),
+                    13 => a.action(400 + (a.system.selected % 7) as i32, 0),
                     _ => return None,
                 }
                 InvalidateRect(h, nil(), 0);
@@ -2316,8 +1599,8 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: usize, lp: isize) -> isize {
             }
         }
 
-        if bar && m == a.dock.restart && m != 0 {
-            a.dock.registered = false;
+        if bar && m == a.appbar.restart && m != 0 {
+            a.appbar.registered = false;
             if a.bar() {
                 a.arrange();
             }
@@ -2333,8 +1616,6 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: usize, lp: isize) -> isize {
                         }
                     }
                     ABN_FULLSCREENAPP if a.page != POWER => {
-                        a.fullscreen = lp != 0;
-                        a.position_shelf();
                         if lp != 0 {
                             a.action(7, 0);
                             ShowWindow(h, SW_HIDE);
@@ -2349,16 +1630,10 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: usize, lp: isize) -> isize {
         }
         if bar && m == WM_DISPLAYCHANGE && a.bar() {
             a.arrange();
-            a.position_shelf();
             a.layout();
             return Some(0);
         }
-        let (x, y) = if shelf {
-            (
-                (lp as i16 as f32 / a.shelf_scale) as i32,
-                ((lp >> 16) as i16 as f32 / a.shelf_scale) as i32,
-            )
-        } else if bar || a.page == 0 {
+        let (x, y) = if bar || a.page == 0 {
             (x, y)
         } else if a.wide() {
             let k = a.scale();
@@ -2370,8 +1645,8 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: usize, lp: isize) -> isize {
             let (k, dx, dy) = skin::transform(&a.prefs);
             (((x - dx) as f32 / k) as i32, ((y - dy) as f32 / k) as i32)
         };
-        let target = if bar || shelf {
-            (if bar { &a.bar_hits } else { &a.shelf_hits })
+        let target = if bar {
+            a.bar_hits
                 .iter()
                 .rev()
                 .find(|&&(_, l, t, w, h)| x >= l && x < l + w && y >= t && y < t + h)
@@ -2411,44 +1686,12 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: usize, lp: isize) -> isize {
                     }
                 }
             }
-            WM_TIMER if wp == 9 => {
-                KillTimer(h, 9);
-                a.manager.check_positions(&mut a.system);
-                if a.page == SETTINGS {
-                    InvalidateRect(h, nil(), 0);
-                }
-            }
-            WM_TIMER if wp == 7 => {
-                a.manager.frame(&mut a.system);
-                if !a.manager.moving() {
-                    KillTimer(h, 7);
-                    if a.manager.pending_check() {
-                        SetTimer(h, 9, 300, None);
-                    }
-                    a.manager.captions(&a.system, a.dpi, a.dock.rc.bottom);
-                    if a.page == SETTINGS {
-                        InvalidateRect(h, nil(), 0);
-                    }
-                }
-            }
-            WM_TIMER if wp == 8 => {
-                a.manager.waiting = a.manager.waiting.saturating_sub(1);
-                if a.manager.waiting == 0 {
-                    KillTimer(h, 8);
-                    a.sync_shell(false);
-                }
-            }
             WM_TIMER if wp == 4 => a.highlight(),
             WM_TIMER if wp == 3 => a.motion(),
             WM_TIMER if wp == 2 => a.fade(),
-            WM_TIMER if wp == 6 && shelf => a.lift(),
             WM_TIMER => a.tick(),
             0x02A3 => {
-                if shelf {
-                    a.shelf_hover = 0;
-                    a.animate_dock();
-                    a.label();
-                } else if bar {
+                if bar {
                     a.bar_hover = 0
                 } else {
                     a.hover = 0;
@@ -2471,40 +1714,19 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: usize, lp: isize) -> isize {
                     return Some(0);
                 }
                 let id = target;
-                let hovered = if shelf {
-                    &mut a.shelf_hover
-                } else if bar {
-                    &mut a.bar_hover
-                } else {
-                    &mut a.hover
-                };
+                let hovered = if bar { &mut a.bar_hover } else { &mut a.hover };
                 if *hovered != id {
                     *hovered = id;
-                    if shelf {
-                        a.animate_dock();
-                        a.label();
-                    }
                     InvalidateRect(h, nil(), 0);
                 }
                 if id > 0 {
                     SetCursor(LoadCursorW(nil(), IDC_HAND));
                 }
             }
-            WM_MOUSEWHEEL if shelf && a.system.running() > 7 => {
-                a.action(if (wp >> 16) as i16 > 0 { 428 } else { 429 }, 0)
-            }
             WM_MOUSEWHEEL if a.page == CLIPS && !bar => {
                 a.action(if (wp >> 16) as i16 > 0 { 172 } else { 173 }, 0)
             }
-            WM_RBUTTONUP if shelf => a.shelf_menu(target),
-            WM_RBUTTONUP => a.action(
-                if matches!(a.page, SETTINGS | POWER) {
-                    7
-                } else {
-                    SETTINGS
-                },
-                x,
-            ),
+            WM_RBUTTONUP if bar => a.action(CUSTOM, x),
             WM_LBUTTONDOWN if a.page == SETTINGS && h == a.h && y < 75 && target == 0 => {
                 ReleaseCapture();
                 PostMessageW(
@@ -2513,16 +1735,6 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: usize, lp: isize) -> isize {
                     HTCAPTION as usize,
                     GetMessagePos() as isize,
                 );
-            }
-            WM_LBUTTONDOWN if shelf => {
-                a.pressed = if (420..=426).contains(&target) {
-                    a.manager
-                        .windows
-                        .get(a.system.first + (target - 420) as usize)
-                        .copied()
-                } else {
-                    None
-                };
             }
             WM_LBUTTONDOWN if matches!(target, 144 | 145) => {
                 a.drag = target;
@@ -2536,7 +1748,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: usize, lp: isize) -> isize {
                     a.drag = 0;
                     ReleaseCapture();
                     a.action(id, x);
-                } else if (bar || shelf) && target == a.page && target != 0 {
+                } else if bar && target == a.page && target != 0 {
                     a.action(7, x);
                 } else {
                     a.action(target, x);
@@ -2609,34 +1821,6 @@ pub unsafe fn run() {
         DestroyWindow(h);
         return;
     }
-    let shelf = CreateWindowExW(
-        WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
-        class.as_ptr(),
-        w("Glimmer dock").as_ptr(),
-        WS_POPUP,
-        0,
-        0,
-        1,
-        1,
-        nil(),
-        nil(),
-        instance,
-        nil(),
-    );
-    let tip = CreateWindowExW(
-        WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT,
-        class.as_ptr(),
-        w("Glimmer label").as_ptr(),
-        WS_POPUP,
-        0,
-        0,
-        1,
-        1,
-        nil(),
-        nil(),
-        instance,
-        nil(),
-    );
     let prefs = skin::decode(&fs::read(data("settings")).unwrap_or_default());
     let (search, results) = network::start();
     let (monitor, samples) = crate::sensors::start();
@@ -2700,14 +1884,10 @@ pub unsafe fn run() {
     let (display, levels) = desktop::displays();
     let (audio, volume) = desktop::audio();
     let (color_tx, colors) = wm::colors();
-    let options = fs::read(data("options.bin")).unwrap_or_default();
     let mut system = shell::System {
         personal: crate::personal::Personal::load(
             &fs::read(data("personal.json")).unwrap_or_default(),
         ),
-        removed: options.first().copied().unwrap_or(0) & 31,
-        solo: options.get(1) == Some(&1),
-        prefer_alt: options.get(2) == Some(&1),
         config: config::Config::load(&fs::read(data("desktop.bin")).unwrap_or_default()),
         layout: crate::features::Layout::load(&fs::read(data("layout.bin")).unwrap_or_default()),
         network: "Checking…".into(),
@@ -2723,18 +1903,12 @@ pub unsafe fn run() {
     let _ = audio.send(None);
     let mut a = App {
         manager: wm::Manager::default(),
-        shelf,
-        tip,
-        shelf_hover: 0,
-        shelf_hits: vec![],
-        shelf_scale: 1.,
-        fullscreen: false,
         audio,
         volume,
         colors,
         color_tx,
-        frost: [false; 3],
-        dock: desktop::Dock::new(bar),
+        frost: [false; 2],
+        appbar: desktop::AppBar::new(bar),
         system,
         city_edit,
         bar_hits: vec![],
@@ -2781,9 +1955,6 @@ pub unsafe fn run() {
         note,
 
         reveal: None,
-        lift_time: Instant::now(),
-        pressed: None,
-        caption_press: None,
         frame: 0,
         meter: crate::meter::Meter::new(),
         wave_color: 0,
@@ -2792,15 +1963,6 @@ pub unsafe fn run() {
     desktop::status(&mut a.system, &mut a.metrics);
     a.arrange();
     a.layout();
-    let move_hook = SetWinEventHook(
-        EVENT_SYSTEM_MOVESIZESTART,
-        EVENT_SYSTEM_MOVESIZEEND,
-        nil(),
-        Some(move_event),
-        0,
-        0,
-        WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
-    );
     APP.with(|cell| *cell.borrow_mut() = Some(a));
     InvalidateRect(bar, nil(), 0);
     UpdateWindow(bar);
@@ -2857,24 +2019,15 @@ pub unsafe fn run() {
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
     }
-    if !move_hook.is_null() {
-        UnhookWinEvent(move_hook);
-    }
     APP.with(|cell| {
         if let Some(mut a) = cell.borrow_mut().take() {
             if a.system.clips.enabled {
                 actions::listen(h, false);
             }
             a.manager.end(h);
-            a.dock.remove();
+            a.appbar.remove();
         }
     });
-    if !tip.is_null() {
-        DestroyWindow(tip);
-    }
-    if !shelf.is_null() {
-        DestroyWindow(shelf);
-    }
     DestroyWindow(bar);
     DestroyWindow(h);
     DeleteObject(font);

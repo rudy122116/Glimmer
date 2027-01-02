@@ -263,7 +263,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: usize, lp: isize) -> isize {
                 let action = if m == WM_KEYDOWN {
                     match wp {
                         27 => 7,
-                        49..=51 => wp as i32 + 271,
+
                         13 => 399,
                         32 => 332,
                         _ => 0,
@@ -300,12 +300,6 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: usize, lp: isize) -> isize {
 }
 pub unsafe fn dispatch() -> bool {
     let arg = std::env::args_os().nth(1);
-    if arg.as_deref() == Some(std::ffi::OsStr::new("--taskbar-guard")) {
-        if let Some(pid) = std::env::args().nth(2).and_then(|v| v.parse().ok()) {
-            crate::wm::guard(pid);
-        }
-        return true;
-    }
     if std::env::var_os("LOCALAPPDATA").is_none() || std::env::var_os("APPDATA").is_none() {
         message("Windows user folders are unavailable.", MB_ICONERROR);
         return true;
@@ -341,9 +335,9 @@ pub unsafe fn dispatch() -> bool {
     RegisterClassW(&wc);
     let (sw, sh) = (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
     let k = (windows_sys::Win32::UI::HiDpi::GetDpiForSystem() as f32 / 96.)
-        .min((sw - 30) as f32 / 900.)
-        .min((sh - 72) as f32 / 600.);
-    let (width, height) = ((900. * k).round() as i32, (600. * k).round() as i32);
+        .min((sw - 30) as f32 / 640.)
+        .min((sh - 72) as f32 / 444.);
+    let (width, height) = ((640. * k).round() as i32, (444. * k).round() as i32);
     STATE.with(|s| {
         let mut a = s.borrow_mut();
         a.k = k;

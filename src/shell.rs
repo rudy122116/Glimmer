@@ -16,34 +16,20 @@ pub const H: i32 = 446;
 #[derive(Default)]
 pub struct System {
     pub personal: crate::personal::Personal,
-    pub registered: [bool; 7],
+    pub registered: [bool; 4],
     pub recording: Option<usize>,
-    pub pin_page: usize,
-    pub pin_icons: Vec<usize>,
-    pub tile_info: String,
-    pub window_page: usize,
-    pub choices: Vec<&'static str>,
-    pub removed: u8,
-    pub solo: bool,
-    pub win_space: bool,
-
-    pub prefer_alt: bool,
     pub track_ms: i32,
     pub calibrating: bool,
-    pub tiles_count: usize,
     pub config: crate::config::Config,
     pub section: usize,
     pub color: Option<u32>,
     pub notice: String,
     pub entries: Vec<crate::config::Entry>,
+    pub scope: usize,
     pub query: String,
     pub results: Vec<usize>,
     pub selected: usize,
     pub windows: Vec<String>,
-    pub icons: Vec<usize>,
-    pub first: usize,
-    pub active: Option<usize>,
-    pub lift: [f32; 24],
     pub layout: crate::features::Layout,
     pub clips: crate::features::Clips,
     pub network: String,
@@ -70,30 +56,11 @@ pub struct System {
     pub light: bool,
 }
 impl System {
-    pub fn pins(&self) -> usize {
-        self.personal.apps.len() + 5 - (self.removed & 31).count_ones() as usize
+    pub fn first_result(&self) -> usize {
+        self.selected / 7 * 7
     }
     pub fn timing(&self) -> i32 {
         self.layout.offset + self.track_ms
-    }
-    pub fn stride(&self) -> i32 {
-        self.config.size as i32 + self.personal.spacing
-    }
-    pub fn running(&self) -> usize {
-        if self.personal.running {
-            self.windows.len()
-        } else {
-            0
-        }
-    }
-    pub fn shortcut(&self) -> String {
-        match (self.win_space, self.registered[1]) {
-            (true, true) => format!("{}  /  Win + Space", self.personal.keys[1].label()),
-            (true, false) => "Win + Space".into(),
-            (false, true) => self.personal.keys[1].label(),
-            _ if self.config.spot => "Shortcut unavailable".into(),
-            _ => "Spotlight off".into(),
-        }
     }
 }
 pub fn extent(page: i32) -> (i32, i32) {
@@ -303,14 +270,33 @@ pub fn bar(v: &View, sys: &System, w: i32, k: f32) -> (Pixmap, Vec<Hit>) {
         d.boxy(5, 3, 38, h - 6, 13, c.soft);
     }
     d.icon(0, 24, y, 23, c.accent);
-    let space = l - 58;
+    let search = if w >= 850 { 122 } else { 38 };
+    d.hit(SPOT, 48, 0, search, h);
+    d.boxy(
+        48,
+        y - 14,
+        search,
+        28,
+        14,
+        if v.hover == SPOT || v.page == SPOT {
+            c.soft
+        } else {
+            c.card
+        },
+    );
+    d.icon(305, 67, y, 17, c.accent);
+    if search > 40 {
+        d.text(83, y, 82, 13, c.fg, true, false, "Spotlight");
+    }
+    let start = 56 + search;
+    let space = l - start - 10;
     if cfg.media && space >= 58 {
         let end = space.min(176 + v.prefs[10] as i32 * 6);
-        d.hit(MEDIA, 48, 0, end, h);
+        d.hit(MEDIA, start, 0, end, h);
         if !v.title.is_empty() {
-            disc(&mut d, v, 64, y, 12);
+            disc(&mut d, v, start + 16, y, 12);
             d.text(
-                86,
+                start + 38,
                 y,
                 end - 44,
                 14,
@@ -324,12 +310,12 @@ pub fn bar(v: &View, sys: &System, w: i32, k: f32) -> (Pixmap, Vec<Hit>) {
                 },
             );
         } else {
-            d.icon(1, 63, y, 18, c.dim);
-            d.text(82, y, end - 42, 14, c.dim, true, false, "Media");
+            d.icon(1, start + 15, y, 18, c.dim);
+            d.text(start + 34, y, end - 42, 14, c.dim, true, false, "Media");
         }
         if cfg.buttons && space - end >= 90 {
             for (i, id) in [10, 11, 12].into_iter().enumerate() {
-                let x = 48 + end + i as i32 * 30;
+                let x = start + end + i as i32 * 30;
                 d.hit(id, x, 0, 30, h);
                 d.icon(
                     if id == 11 && v.playing { 13 } else { id },
@@ -378,7 +364,7 @@ pub fn bar(v: &View, sys: &System, w: i32, k: f32) -> (Pixmap, Vec<Hit>) {
         }
         let (id, icon, label, extra) = match idx {
             10 => (CTRL, 6, String::new(), 0),
-            11 => (CUSTOM, 152, String::new(), 0),
+            11 => (SETTINGS, 310, String::new(), 0),
             0 => (2, 2, String::new(), 0),
             1 => (4, 4, String::new(), 0),
             2 if v.running => (3, 3, clock(v.time + 999), 57),

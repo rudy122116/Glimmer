@@ -17,13 +17,13 @@ use windows_sys::Win32::{
 };
 
 pub const NOTICE: u32 = WM_APP + 10;
-pub struct Dock {
+pub struct AppBar {
     pub hwnd: HWND,
     pub rc: RECT,
     pub registered: bool,
     pub restart: u32,
 }
-impl Dock {
+impl AppBar {
     pub unsafe fn new(hwnd: HWND) -> Self {
         Self {
             hwnd,
